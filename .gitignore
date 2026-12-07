@@ -1,0 +1,41 @@
+# Secretos: nunca se suben
+.env
+*.key
+*.pem
+*.jks
+*.keystore
+secrets/
+claves*.json
+**/android/key.properties
+
+# Compilados y entregables
+build/
+dist/
+installer/Output/
+*.apk
+*.aab
+*.exe
+*.msix
+debug-info/
+# Excepción: los instaladores publicados para descargar
+!instaladores/*.exe
+!instaladores/*.apk
+
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins*
+.packages
+**/windows/flutter/ephemeral/
+
+# Android
+**/android/local.properties
+**/android/.gradle/
+**/android/.kotlin/
+**/android/app/.cxx/
+**/android/build/
+
+# IDE
+*.iml
+.idea/
+.vscode/
+.vs/

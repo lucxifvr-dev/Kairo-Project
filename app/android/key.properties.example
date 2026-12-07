@@ -1,0 +1,4 @@
+storePassword=CAMBIA_ESTO
+keyPassword=CAMBIA_ESTO
+keyAlias=kairo
+storeFile=../kairo-release.jks
