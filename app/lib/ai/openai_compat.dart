@@ -32,6 +32,10 @@ class OpenAiCompat implements LlmProvider {
     if (apiKey != null && apiKey!.isNotEmpty) r.headers.set('Authorization', 'Bearer $apiKey');
   }
 
+  /// Los únicos gratuitos de Z.ai según sus precios oficiales. Otros «flash» (GLM-5.3-Flash, los FlashX) piden saldo,
+  /// y su lista de modelos no siempre incluye los gratuitos: por eso van escritos aquí, del mejor al peor.
+  static const zaiFree = ['glm-4.7-flash', 'glm-4.5-flash', 'glm-4.6v-flash'];
+
   Future<List<String>> listModels() async {
     final c = _client();
     try {
@@ -40,11 +44,13 @@ class OpenAiCompat implements LlmProvider {
       final res = await req.close();
       final body = await utf8.decodeStream(res);
       if (res.statusCode != 200) throw AiError.fromBody(res.statusCode, body);
+      if (id == 'zai') return [...zaiFree];
       final out = <String>[], withTools = <String>[];
       for (final m in (jsonDecode(body)['data'] as List? ?? const [])) {
         final mid = '${m['id']}';
         if (RegExp(r'whisper|embed|tts|guard|moderation|safeguard|image|rerank').hasMatch(mid.toLowerCase())) continue;
         if (id == 'openrouter' && !mid.endsWith(':free')) continue;
+        if (id == 'nvidia' && RegExp(r'starcoder|parse|reward|retriev|nemoguard|translate|detector|gliner|clip|vila|fuyu|deplot|kosmos|paligemma').hasMatch(mid.toLowerCase())) continue;
         out.add(mid);
         final sp = m['supported_parameters'];
         if (sp is List && sp.contains('tools')) withTools.add(mid);
@@ -111,6 +117,13 @@ class OpenAiCompat implements LlmProvider {
     req.add(utf8.encode(jsonEncode({
       'model': model,
       'stream': true,
+      // Respuestas con tope: los proveedores gratuitos descuentan la reserva de salida del límite por minuto.
+      if (id != 'ollama' && id != 'pollinations') 'max_tokens': 1500,
+      // Más baja que la de fábrica: menos divagaciones y menos acciones equivocadas.
+      if (id != 'pollinations') 'temperature': 0.5,
+      // GLM piensa por defecto y se come el tope de salida antes de contestar.
+      if (id == 'zai') 'thinking': {'type': 'disabled'},
+      if (id == 'groq' && model.contains('gpt-oss')) 'reasoning_effort': 'low',
       'messages': _msgs(convo, system),
       if (withTools && tools != null && tools.isNotEmpty)
         'tools': [

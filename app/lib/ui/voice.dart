@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:speech_to_text/speech_to_text.dart';
@@ -101,7 +102,7 @@ class CarModePage extends StatefulWidget {
 
 class _CarModePageState extends State<CarModePage> {
   ChatController? chat;
-  String heard = '', state = 'Pulsa para hablar';
+  String heard = '', state = 'Toca para hablar';
   int _seen = 0;
 
   @override
@@ -123,11 +124,11 @@ class _CarModePageState extends State<CarModePage> {
     final ok = await Voice.instance.listen((t, done) {
       setState(() {
         heard = t;
-        state = done ? 'Enviando…' : 'Escuchando…';
+        state = done ? 'Se lo digo a tu PC' : 'Te escucho. Contesto en voz alta.';
       });
       if (done && t.trim().isNotEmpty) _send(t.trim());
     });
-    if (!ok) setState(() => state = 'Micrófono no disponible');
+    if (!ok) setState(() => state = 'No puedo usar el micrófono');
   }
 
   Future<void> _send(String t) async {
@@ -146,7 +147,7 @@ class _CarModePageState extends State<CarModePage> {
   void _onChat() {
     final c = chat!;
     if (c.confirm != null) {
-      setState(() => state = 'Necesita confirmación en pantalla');
+      setState(() => state = 'Necesito tu permiso');
       Voice.instance.say('Necesito tu confirmación en pantalla: ${c.confirm!['summary']}');
     }
     if (!c.busy && c.msgs.length > _seen) {
@@ -154,66 +155,126 @@ class _CarModePageState extends State<CarModePage> {
       _seen = c.msgs.length;
       final reply = news.where((m) => m['role'] == 'model').map((m) => '${m['text']}').join(' ');
       final err = c.err;
-      setState(() => state = 'Pulsa para hablar');
+      setState(() => state = 'Toca para hablar');
       Voice.instance.say(reply.isNotEmpty ? reply : (err ?? 'Hecho'));
     }
     if (mounted) setState(() {});
   }
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _talk());
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final k = K.of(context);
-    final c = chat;
+    final k = K.of(context), c = chat;
+    final reply = c == null ? '' : (c.streaming.isNotEmpty ? c.streaming : '');
     return Scaffold(
-      backgroundColor: k.bg,
-      appBar: AppBar(backgroundColor: k.bg, surfaceTintColor: Colors.transparent, title: KText('Manos libres', style: display(context, 18))),
-      body: SafeArea(
-        child: Column(children: [
-          const Spacer(),
-          ValueListenableBuilder<bool>(
-            valueListenable: Voice.instance.listening,
-            builder: (_, on, __) => GestureDetector(
-              onTap: on ? Voice.instance.stop : _talk,
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 300),
-                width: on ? 190 : 170,
-                height: on ? 190 : 170,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: on ? k.accent : k.s1,
-                  border: Border.all(color: k.accent, width: 2),
-                  boxShadow: [if (on) BoxShadow(color: k.accent.withValues(alpha: .5), blurRadius: 40)],
-                ),
-                child: KIcon(on ? KI.stop : KI.mic, size: 64, color: on ? Colors.white : k.accent),
+      body: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => Voice.instance.listening.value ? Voice.instance.stop() : _talk(),
+        child: LayoutBuilder(builder: (context, b) {
+          final n = (b.maxHeight * .543).roundToDouble();
+          return Stack(children: [
+            Positioned(
+              left: 30,
+              right: 30,
+              bottom: b.maxHeight - n + 90,
+              height: n - 180,
+              child: Align(
+                alignment: const Alignment(-1, -.2),
+                child: Text(tr(heard.isEmpty ? tr('Dime') : heard), maxLines: 7, overflow: TextOverflow.ellipsis, style: ts(30, w: FontWeight.w600, c: heard.isEmpty ? k.mute : k.fg, h: 1.25, ls: -.9)),
               ),
             ),
-          ),
-          const SizedBox(height: 28),
-          Text(state, style: display(context, 20)),
-          const SizedBox(height: 12),
-          Padding(padding: const EdgeInsets.symmetric(horizontal: 28), child: Text(heard, textAlign: TextAlign.center, style: dim(context, 16))),
-          const Spacer(),
-          if (c != null && c.confirm != null)
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(children: [
-                Expanded(child: Btn('Rechazar', kind: BtnKind.ghost, wide: true, onTap: () => c.answerConfirm(false))),
-                const SizedBox(width: 10),
-                Expanded(
-                    child: Btn('Permitir', kind: BtnKind.primary, wide: true, onTap: () async {
-                  if (await Guard.instance.verify(context, 'Aprobar: ${c.confirm?['summary']}')) c.answerConfirm(true);
-                })),
-              ]),
+            Positioned(left: 0, right: 0, top: n - 1, child: const NowLine(opacity: .55)),
+            Positioned(
+              left: 0,
+              right: 0,
+              top: n - 63,
+              height: 126,
+              child: ValueListenableBuilder<bool>(
+                valueListenable: Voice.instance.listening,
+                builder: (_, on, __) => ValueListenableBuilder<bool>(valueListenable: Voice.instance.speaking, builder: (_, sp, __) => VoiceBars(on: on || sp)),
+              ),
             ),
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: ValueListenableBuilder<bool>(
-              valueListenable: Voice.instance.speaking,
-              builder: (_, sp, __) => sp ? Btn('Callar', icon: KI.stop, onTap: Voice.instance.shutUp) : const SizedBox(height: 40),
+            Positioned(
+              left: 30,
+              right: 30,
+              top: n + 121,
+              child: Text(reply.isNotEmpty ? reply : tr(state), textAlign: TextAlign.center, maxLines: 4, overflow: TextOverflow.ellipsis, style: ts(15.5, c: k.mute)),
             ),
-          ),
-        ]),
+            Positioned(
+              left: 24,
+              right: 24,
+              bottom: 56,
+              child: c != null && c.confirm != null
+                  ? Column(children: [
+                      Text('${c.confirm!['summary']}', textAlign: TextAlign.center, style: ts(17, w: FontWeight.w600, c: k.fg)),
+                      const SizedBox(height: 16),
+                      Btn(confirmWords(c.confirm!).$1, kind: BtnKind.primary, wide: true, height: 52, size: 16.5, onTap: () async {
+                        if (await Guard.instance.verify(context, 'Aprobar: ${c.confirm?['summary']}')) c.answerConfirm(true);
+                      }),
+                      const SizedBox(height: 10),
+                      Btn(confirmWords(c.confirm!).$2, wide: true, height: 52, size: 16.5, onTap: () => c.answerConfirm(false)),
+                    ])
+                  : Center(child: IconB(KI.close, tip: 'Terminar', size: 68, iconSize: 28, fill: true, color: k.fg, onTap: () => Navigator.pop(context))),
+            ),
+          ]);
+        }),
       ),
+    );
+  }
+}
+
+/// Barras de voz sobre la línea: quietas en reposo, vivas mientras se habla.
+class VoiceBars extends StatefulWidget {
+  const VoiceBars({super.key, required this.on});
+  final bool on;
+  @override
+  State<VoiceBars> createState() => _VoiceBarsState();
+}
+
+class _VoiceBarsState extends State<VoiceBars> with SingleTickerProviderStateMixin {
+  static const _h = [16, 30, 58, 94, 70, 118, 88, 52, 98, 64, 34, 22, 12];
+  late final a = AnimationController(vsync: this, duration: const Duration(milliseconds: 2600));
+
+  void _sync() => widget.on && motionOn ? a.repeat() : a.stop();
+
+  @override
+  void initState() {
+    super.initState();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(VoiceBars o) {
+    super.didUpdateWidget(o);
+    _sync();
+  }
+
+  @override
+  void dispose() {
+    a.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final k = K.of(context);
+    return AnimatedBuilder(
+      animation: a,
+      builder: (_, __) => Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+        for (final (i, h) in _h.indexed)
+          AnimatedContainer(
+            duration: Duration(milliseconds: a.isAnimating ? 0 : 250),
+            width: 7,
+            height: !widget.on ? 7 : h * (.62 + .38 * math.sin(2 * math.pi * (a.value * const [2, 3, 1, 2, 3][i % 5]) + i * .9)).clamp(.12, 1),
+            margin: const EdgeInsets.symmetric(horizontal: 3.5),
+            decoration: BoxDecoration(color: k.accent, borderRadius: BorderRadius.circular(4)),
+          ),
+      ]),
     );
   }
 }

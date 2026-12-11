@@ -80,11 +80,17 @@ class GeminiProvider implements LlmProvider {
       if (m.role == 'user') {
         out.add({'role': 'user', 'parts': [{'text': m.text}]});
       } else if (m.role == 'assistant') {
+        // Gemini 3 exige una firma en la primera acción de cada turno. Si ese turno lo generó otra IA (relevo a mitad de
+        // tarea) no existe, y sin este valor de Google responde 400 «Petición rechazada».
         final parts = (m.rawFrom == 'gemini' && m.raw is List)
             ? m.raw as List
             : [
                 if (m.text.isNotEmpty) {'text': m.text},
-                for (final k in m.calls) {'functionCall': {'name': k.name, 'args': k.args}},
+                for (final (n, k) in m.calls.indexed)
+                  {
+                    'functionCall': {'name': k.name, 'args': k.args},
+                    if (n == 0) 'thoughtSignature': 'skip_thought_signature_validator',
+                  },
               ];
         if (parts.isNotEmpty) out.add({'role': 'model', 'parts': parts});
       } else {

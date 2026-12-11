@@ -4,6 +4,13 @@ part of 'actions.dart';
 // Todas validan sus parámetros; las que cambian algo delicado piden confirmación.
 
 final _extraActs = <_Act>[
+  _Act('listening_history',
+      'Historial de lo que sonó en la PC (Spotify, navegador…), con fecha y hora. Úsalo para «¿qué canción escuché anoche?» o «¿qué puse esta mañana?».',
+      _listening,
+      props: {
+        'hours': {'type': 'integer', 'description': 'Cuántas horas hacia atrás mirar (por defecto 24, máximo 720)'},
+        'search': {'type': 'string', 'description': 'Filtrar por texto en canción o artista (opcional)'},
+      }),
   _Act('get_system_stats', 'Estado en vivo del PC: uso de CPU y RAM, tiempo encendido y los 5 programas que más memoria usan.', _sysStats),
   _Act('get_network_status', 'Estado de la red: conexión a internet (ping), IP local, wifi y Tailscale.', _netStatus),
   _Act('set_brightness', 'Fija el brillo de la pantalla (0-100). Solo funciona en pantallas que lo permiten (portátiles y algunos monitores).', _brightness,
@@ -30,7 +37,7 @@ final _extraActs = <_Act>[
       props: {'text': {'type': 'string'}}, required: ['text']),
   _Act('get_weather', 'Tiempo actual y previsión de hoy (Open-Meteo, gratis). Sin city usa la ciudad de Ajustes.', _weather,
       props: {'city': {'type': 'string', 'description': 'Ciudad (opcional)'}}),
-  _Act('read_document', 'Lee el texto de un documento Word (.docx) o PDF de Documentos, Descargas o Escritorio para resumirlo, traducirlo o responder sobre él. Los PDF escaneados se leen con OCR de Windows (más lento).', _readDoc,
+  _Act('read_document', 'Lee el texto de un documento Word (.docx) o PDF de Documentos, Descargas o Escritorio para resumirlo, traducirlo o responder sobre él. Los PDF escaneados se leen con OCR de Windows (más lento). El texto de los PDF viene marcado por páginas («--- Página N ---»): al responder, cita la página de donde sale cada dato.', _readDoc,
       props: {'path': _pathProp, 'pages': {'type': 'integer', 'description': 'Máximo de páginas PDF (por defecto 10)'}}, required: ['path']),
   // Notas y recordatorios
   _Act('add_note', 'Guarda una nota rápida (p. ej. "comprar RAM").', (a) async {
@@ -279,7 +286,10 @@ Future<ActionResult> _weather(Map<String, dynamic> a) async {
   final cur = f['current'] as Map, d = f['daily'] as Map;
   final desc = _wmo[(cur['weather_code'] as num).toInt()] ?? 'variable';
   final label = '${r['name']}: ${cur['temperature_2m']} °C, $desc · hoy ${(d['temperature_2m_min'] as List).first}–${(d['temperature_2m_max'] as List).first} °C, lluvia ${(d['precipitation_probability_max'] as List).first} %';
-  return ActionResult(true, label, {'city': r['name'], 'now_c': cur['temperature_2m'], 'sky': desc});
+  return ActionResult(true, label, {
+    'city': r['name'], 'now_c': cur['temperature_2m'], 'sky': desc, 'min': (d['temperature_2m_min'] as List).first,
+    'max': (d['temperature_2m_max'] as List).first, 'rain': (d['precipitation_probability_max'] as List).first,
+  });
 }
 
 Future<ActionResult> _readDoc(Map<String, dynamic> a) async {
@@ -499,7 +509,11 @@ Future<ActionResult> _spPlay(Map<String, dynamic> a) async {
     return ActionResult(true, '${playing ? 'Sonando' : 'Enviado a Spotify'}: $name$who${playing ? ' (comprobado)' : ''}');
   }
   // Sin Premium (403) o sin dispositivo activo (404): se abre en la app de Spotify del PC.
-  await Process.run('explorer.exe', [uri]);
+  if (Platform.isWindows) {
+    await Process.run('explorer.exe', [uri]);
+  } else {
+    await _openWith(uri);
+  }
   final why = pc == 403 ? 'tu cuenta no es Premium' : pc == 404 ? 'no había un reproductor activo' : 'error $pc';
   return ActionResult(true, 'Abierto en Spotify: $name$who ($why: pulsa reproducir si no empieza solo)', {'api_error': pj is Map ? pj['error'] : null});
 }
@@ -530,4 +544,29 @@ Future<ActionResult> _spNow(Map<String, dynamic> a) async {
   final it = j['item'] as Map;
   final artist = ((it['artists'] as List?)?.firstOrNull as Map?)?['name'] ?? '';
   return ActionResult(true, '${j['is_playing'] == true ? 'Sonando' : 'En pausa'}: ${it['name']} — $artist');
+}
+
+
+Future<ActionResult> _listening(Map<String, dynamic> a) async {
+  final h = (_int(a['hours']) ?? 24).clamp(1, 720);
+  final q = '${a['search'] ?? ''}'.trim().toLowerCase();
+  final since = DateTime.now().subtract(Duration(hours: h)).millisecondsSinceEpoch;
+  final f = File('$kairoDataDir${_sep}listening.jsonl');
+  if (!await f.exists()) return ActionResult(true, 'Todavía no hay historial de música', {'songs': []});
+  final out = <Map<String, Object?>>[];
+  for (final l in await f.readAsLines()) {
+    try {
+      final j = jsonDecode(l) as Map;
+      final ts = (j['ts'] as num).toInt();
+      if (ts < since) continue;
+      if (q.isNotEmpty && !'${j['title']} ${j['artist']}'.toLowerCase().contains(q)) continue;
+      final d = DateTime.fromMillisecondsSinceEpoch(ts);
+      out.add({
+        'when': '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')} ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}',
+        'title': j['title'], 'artist': j['artist'], 'app': j['app'],
+      });
+    } catch (_) {}
+  }
+  final last = out.length > 80 ? out.sublist(out.length - 80) : out;
+  return ActionResult(true, out.isEmpty ? 'No sonó nada en ese tiempo' : '${out.length} canciones en las últimas $h h', {'songs': last});
 }

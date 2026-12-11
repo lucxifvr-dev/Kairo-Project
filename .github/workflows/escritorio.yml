@@ -1,0 +1,93 @@
+# Compila Kairo para Linux y macOS en los servidores gratuitos de GitHub.
+# Se lanza al publicar una release (adjunta los paquetes) o a mano desde la pestaña Actions.
+name: Kairo para Linux y macOS
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read # compilar no necesita escribir nada; solo el último paso adjunta los paquetes
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          cache: true
+      - name: Dependencias del sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libsecret-1-dev libayatana-appindicator3-dev libstdc++-12-dev
+      - run: flutter pub get
+      - run: flutter test
+      - run: flutter build linux --release --obfuscate --split-debug-info=build/debug-info
+      - name: Empaquetar
+        run: |
+          VER=$(grep '^version:' pubspec.yaml | sed 's/version: //; s/+.*//')
+          OUT=kairo-$VER-linux-x64
+          mkdir -p $OUT
+          cp -r build/linux/x64/release/bundle/* $OUT/
+          cp linux/packaging/kairo.png linux/packaging/kairo.desktop linux/packaging/instalar.sh $OUT/
+          chmod +x $OUT/instalar.sh $OUT/kairo
+          tar -czf ../$OUT.tar.gz $OUT
+          echo "PKG=$OUT.tar.gz" >> $GITHUB_ENV
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: kairo-linux
+          path: ${{ env.PKG }}
+
+  macos:
+    runs-on: macos-14
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build macos --release --obfuscate --split-debug-info=build/debug-info
+      - name: Empaquetar (DMG sin firma de Apple)
+        run: |
+          VER=$(grep '^version:' pubspec.yaml | sed 's/version: //; s/+.*//')
+          OUT=Kairo-$VER-macos.dmg
+          mkdir -p dmg && cp -R build/macos/Build/Products/Release/Kairo.app dmg/
+          ln -s /Applications dmg/Aplicaciones
+          hdiutil create -volname Kairo -srcfolder dmg -ov -format UDZO ../$OUT
+          echo "PKG=$OUT" >> $GITHUB_ENV
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: kairo-macos
+          path: ${{ env.PKG }}
+
+  # Único trabajo con permiso de escritura, y no ejecuta código de terceros.
+  publicar:
+    if: github.event_name == 'release'
+    needs: [linux, macos]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: paquetes
+          merge-multiple: true
+      - name: Adjuntar a la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" paquetes/* --repo "$GITHUB_REPOSITORY" --clobber

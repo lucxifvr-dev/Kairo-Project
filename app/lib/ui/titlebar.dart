@@ -1,42 +1,83 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:window_manager/legacy.dart';
+import 'guard.dart';
+import 'i18n.dart';
 import 'icons.dart';
 import 'kit.dart';
 
-/// Configura la ventana de Windows sin la barra de título del sistema.
-Future<void> setupWindow() async {
-  if (!Platform.isWindows) return;
+/// Tamaño de la ventana y mínimo permitido.
+const winSize = Size(1296, 810), winMin = Size(940, 600), lockSize = Size(820, 540);
+
+/// ¿Pantalla pequeña? Entonces la ventana se abre maximizada.
+bool get smallScreen {
+  final d = WidgetsBinding.instance.platformDispatcher.displays.first;
+  final l = d.size / d.devicePixelRatio;
+  return l.height < 860 || l.width < 1340;
+}
+
+/// Configura la ventana sin la barra de título del sistema. Si Kairo está bloqueado, nace pequeña y centrada.
+Future<void> setupWindow({bool hidden = false}) async {
+  if (!Platform.isWindows && !Platform.isLinux && !Platform.isMacOS) return;
   await windowManager.ensureInitialized();
+  final locked = Guard.instance.locked;
+  // Nunca más grande que la pantalla (contando la barra de tareas).
+  final ds = WidgetsBinding.instance.platformDispatcher.displays.first;
+  final scr = ds.size / ds.devicePixelRatio;
+  final fitted = Size(winSize.width.clamp(0, scr.width - 40), winSize.height.clamp(0, scr.height - 80));
   await windowManager.waitUntilReadyToShow(
-    const WindowOptions(
+    WindowOptions(
       title: 'Kairo',
-      size: Size(1200, 700),
-      minimumSize: Size(900, 560),
+      size: locked ? lockSize : fitted,
+      minimumSize: locked ? const Size(400, 300) : winMin,
       center: true,
-      backgroundColor: Color(0xFF0B0908),
-      titleBarStyle: TitleBarStyle.hidden,
+      backgroundColor: const Color(0xFF0A0D14),
+      // Barra propia solo en Windows; en Linux y macOS se usa la del sistema (botones nativos).
+      titleBarStyle: Platform.isWindows ? TitleBarStyle.hidden : TitleBarStyle.normal,
     ),
     () async {
-      // Nunca más grande que la pantalla: en pantallas pequeñas se abre maximizada.
-      final ph = WidgetsBinding.instance.platformDispatcher.displays.first;
-      final logical = ph.size / ph.devicePixelRatio;
-      if (logical.height < 760 || logical.width < 1240) await windowManager.maximize();
+      if (hidden) return; // arranque con Windows o desde el guardián: solo en la bandeja
       await windowManager.show();
+      if (!locked && smallScreen) {
+        await windowManager.maximize();
+        // A veces Windows ignora la primera orden si la ventana aún se está enseñando.
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        if (!await windowManager.isMaximized()) await windowManager.maximize();
+      }
       await windowManager.focus();
     },
   );
 }
 
-/// Barra de título propia: sin logo ni nombre (guía UI), integrada con el tema.
-/// Arrastrar mueve la ventana; doble clic maximiza/restaura.
-class KTitleBar extends StatefulWidget {
-  const KTitleBar({super.key});
+/// Zona superior que mueve la ventana al arrastrar y la maximiza con doble clic. El contenido va encima.
+class KTitleBar extends StatelessWidget {
+  const KTitleBar({super.key, this.child});
+  final Widget? child;
   @override
-  State<KTitleBar> createState() => _KTitleBarState();
+  Widget build(BuildContext context) {
+    if (!Platform.isWindows) return child ?? const SizedBox.shrink();
+    return Stack(fit: StackFit.expand, children: [
+      GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onPanStart: (_) => windowManager.startDragging(),
+        onDoubleTap: () async => await windowManager.isMaximized() ? windowManager.unmaximize() : windowManager.maximize(),
+      ),
+      ?child,
+    ]);
+  }
 }
 
-class _KTitleBarState extends State<KTitleBar> with WindowListener {
+/// Botones de Windows: minimizar, maximizar y cerrar.
+class KCaption extends StatefulWidget {
+  const KCaption({super.key, this.only});
+
+  /// Solo cerrar (ventana de bloqueo).
+  final bool? only;
+  @override
+  State<KCaption> createState() => _KCaptionState();
+}
+
+class _KCaptionState extends State<KCaption> with WindowListener {
   bool max = false;
 
   @override
@@ -58,54 +99,40 @@ class _KTitleBarState extends State<KTitleBar> with WindowListener {
   void onWindowUnmaximize() => setState(() => max = false);
 
   @override
-  Widget build(BuildContext context) {
-    final k = K.of(context);
-    return Container(
-      height: 32,
-      decoration: BoxDecoration(color: k.s1, border: Border(bottom: BorderSide(color: k.line))),
-      child: Row(children: [
-        Expanded(
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onPanStart: (_) => windowManager.startDragging(),
-            onDoubleTap: () async => max ? windowManager.unmaximize() : windowManager.maximize(),
-            child: const SizedBox.expand(),
-          ),
-        ),
+  Widget build(BuildContext context) => Row(mainAxisSize: MainAxisSize.min, children: [
         _Cap(KI.minus, 'Minimizar', windowManager.minimize),
-        _Cap(max ? KI.winRestore : KI.winMaximize, max ? 'Restaurar' : 'Maximizar',
-            () async => max ? windowManager.unmaximize() : windowManager.maximize(), small: max),
+        if (widget.only != true)
+          _Cap(max ? KI.winRestore : KI.winMaximize, max ? 'Restaurar' : 'Maximizar', () async => max ? windowManager.unmaximize() : windowManager.maximize()),
         _Cap(KI.close, 'Cerrar', windowManager.close, close: true),
-      ]),
-    );
-  }
+      ]);
 }
 
 class _Cap extends StatefulWidget {
-  const _Cap(this.icon, this.tip, this.onTap, {this.close = false, this.small = false});
+  const _Cap(this.icon, this.tip, this.onTap, {this.close = false});
   final KIconData icon;
   final String tip;
   final VoidCallback onTap;
-  final bool close, small;
+  final bool close;
   @override
   State<_Cap> createState() => _CapState();
 }
 
 class _CapState extends State<_Cap> {
-  bool hover = false;
   @override
   Widget build(BuildContext context) {
     final k = K.of(context);
-    return MouseRegion(
-      onEnter: (_) => setState(() => hover = true),
-      onExit: (_) => setState(() => hover = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: Container(
-          width: 46,
-          height: 32,
-          color: hover ? (widget.close ? k.accent : k.s2) : Colors.transparent,
-          child: KIcon(widget.icon, size: widget.small ? 13 : 16, color: hover && widget.close ? Colors.white : k.dim),
+    return Semantics(
+      button: true,
+      label: tr(widget.tip),
+      child: MouseRegion(
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: Container(
+            width: 44,
+            height: 60,
+            color: Colors.transparent,
+            child: KIcon(widget.icon, size: 15, color: k.ink2),
+          ),
         ),
       ),
     );

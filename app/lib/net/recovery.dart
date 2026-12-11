@@ -1,11 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import '../app_paths.dart';
 
 /// Recuperación de datos del anfitrión: restaurar una copia (se aplica al reiniciar) y apartar archivos dañados.
 class Recovery {
   static final info = ValueNotifier<String>('');
-  static String get dir => '${Platform.environment['APPDATA'] ?? Directory.systemTemp.path}${Platform.pathSeparator}Kairo';
+  static String get dir => '${appDataBase}${Platform.pathSeparator}Kairo';
   static final _nameRx = RegExp(r'^(kairo|pre_restore)_[0-9_]+\.zip$');
 
   /// Copias disponibles, la más reciente primero.

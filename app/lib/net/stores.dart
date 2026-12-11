@@ -1,10 +1,11 @@
+import '../app_paths.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'pairing.dart' show b64url, randomBytes;
 
-String get kairoDir => '${Platform.environment['APPDATA'] ?? Directory.systemTemp.path}${Platform.pathSeparator}Kairo';
+String get kairoDir => '${appDataBase}${Platform.pathSeparator}Kairo';
 
 /// Lista JSON persistente sencilla en %APPDATA%\Kairo\<name>.json (escritura atómica).
 class JsonList {
@@ -42,6 +43,12 @@ class JsonList {
     return e;
   }
 
+  Future<void> clear() async {
+    await load();
+    items.value = [];
+    await save();
+  }
+
   Future<bool> remove(String id) async {
     await load();
     final n = items.value.length;
@@ -71,6 +78,7 @@ class Hub {
   static final instance = Hub._();
 
   final notes = JsonList('notes', max: 300);
+  final tasks = JsonList('tasks', max: 500); // tareas: text, done, due (ms), reminded
   final recipes = JsonList('recipes', max: 60);
   final sessions = JsonList('sessions', max: 300); // conexiones e intentos fallidos
   final suggestions = JsonList('mem_suggestions', max: 30);
@@ -90,6 +98,7 @@ class Hub {
 
   Future<void> loadAll() async {
     await notes.load();
+    await tasks.load();
     await recipes.load();
     await sessions.load();
     await suggestions.load();
@@ -223,8 +232,30 @@ class HostSettings {
     'morning': true, // resumen de la mañana al arrancar
     'morningDay': '',
     'onboarded': false,
+    'screenShot': true, // permitir capturas de la ventana si la lectura de botones no basta
+    'autoBackup': true, // copia automática diaria
+    'alertUnlock': true, // avisar al móvil cuando alguien desbloquea la PC o inicia sesión
+    'healthAlerts': true, // disco casi lleno, batería baja, CPU al máximo
+    'memAskDay': '', // último día en que se buscó algo que recordar
+    'weekly': true, // resumen semanal los lunes (sin IA)
+    'saverOnUnplug': false, // portátiles: plan «ahorro» al desenchufar y «equilibrado» al volver a enchufar
+    'presentAuto': true, // modo presentación automático (pantalla completa o presentación de Windows)
+    'clipHistory': true, // últimas 20 cosas copiadas, solo en memoria
+    'dailySummary': false, // resumen del día a las 21:30 (sin IA)
+    'netAlerts': true, // aviso cuando se cae internet y cuando vuelve
+    'secAlerts': true, // aviso de programas nuevos instalados o nuevos en el inicio de Windows
+    'lanAlerts': false, // aviso de dispositivos nuevos en tu red local
+    'eyeBreak': false, // regla 20-20-20
+    'water': false, // beber agua cada hora
+    'posture': false, // postura cada 45 min
+    'bedtime': '', // hora de dormir (HH:MM) o vacío
+    'nightOff': false, // apagar la PC de madrugada si nadie la usa
+    'nightOffAt': '01:00',
+    'dnd': false, // No molestar: sin avisos al móvil entre dndFrom y dndTo
+    'dndFrom': '23:00',
+    'dndTo': '07:00',
+    'weekKey': '',
     'lang': 'es', // idioma de las respuestas de la IA (es | en)
-    'updateUrl': 'https://api.github.com/repos/lucxifvr-dev/kairo/releases/latest',
   };
 
   Future<void> load() async {
@@ -232,6 +263,8 @@ class HostSettings {
     _ready = true;
     try {
       if (await _f.exists()) values.value = Map<String, dynamic>.from(jsonDecode(await _f.readAsString()) as Map);
+      // La dirección de las actualizaciones va fija en el programa: ya no es un ajuste que otro dispositivo pueda cambiar.
+      if (values.value.containsKey('updateUrl')) values.value = {...values.value}..remove('updateUrl');
     } catch (_) {}
   }
 
@@ -264,3 +297,20 @@ String redactSensitive(String t) => t
     .replaceAll(_rxIban, '[IBAN oculto]')
     .replaceAll(_rxCard, '[número oculto]')
     .replaceAll(_rxPhone, '[teléfono oculto]');
+
+
+/// ¿Está [now] dentro del rango «HH:MM–HH:MM»? Si el inicio es mayor que el fin, el rango cruza la medianoche.
+bool dndActive(String from, String to, DateTime now) {
+  int? m(String t) {
+    final p = t.split(':');
+    if (p.length != 2) return null;
+    final h = int.tryParse(p[0]), mi = int.tryParse(p[1]);
+    if (h == null || mi == null || h < 0 || h > 23 || mi < 0 || mi > 59) return null;
+    return h * 60 + mi;
+  }
+
+  final a = m(from), b = m(to);
+  if (a == null || b == null || a == b) return false;
+  final n = now.hour * 60 + now.minute;
+  return a < b ? (n >= a && n < b) : (n >= a || n < b);
+}

@@ -12,9 +12,9 @@ Future<void> showChatMenu(BuildContext context, Session s, Map<String, dynamic> 
         value: v,
         height: 38,
         child: Row(children: [
-          KIcon(i, size: 17, color: danger ? k.accent : k.dim),
+          KIcon(i, size: 17, color: danger ? k.bad : k.dim),
           const SizedBox(width: 10),
-          Text(t, style: body(context, 13, col: danger ? k.accent : k.fg)),
+          Text(t, style: body(context, 13, col: danger ? k.bad : k.fg)),
         ]),
       );
   final items = <PopupMenuEntry<String>>[
@@ -22,12 +22,16 @@ Future<void> showChatMenu(BuildContext context, Session s, Map<String, dynamic> 
     if (!inc) item('rename', KI.pencil, 'Renombrar'),
     if (!inc) item('archive', KI.archive, archived ? 'Sacar del archivo' : 'Archivar'),
     item('sent', KI.eye, 'Ver qué se envió a la IA'),
+    if (!inc) item('export', KI.download, 'Exportar a Markdown'),
     const PopupMenuDivider(height: 8),
     item('delete', KI.trash, 'Borrar', danger: true),
   ];
   final String? v;
   if (at != null) {
-    v = await showMenu<String>(context: context, position: RelativeRect.fromLTRB(at.dx, at.dy, at.dx + 1, at.dy + 1), items: items);
+    // Con la app escalada, la posición del ratón se pasa a las coordenadas de la interfaz.
+    final o = (Overlay.of(context).context.findRenderObject() as RenderBox).globalToLocal(at);
+    final size = MediaQuery.sizeOf(context);
+    v = await showMenu<String>(context: context, position: RelativeRect.fromLTRB(o.dx, o.dy, size.width - o.dx, size.height - o.dy), items: items);
   } else {
     v = await showModalBottomSheet<String>(
       context: context,
@@ -38,7 +42,7 @@ Future<void> showChatMenu(BuildContext context, Session s, Map<String, dynamic> 
           const SizedBox(height: 8),
           Container(width: 36, height: 4, decoration: BoxDecoration(color: k.line2, borderRadius: BorderRadius.circular(2))),
           for (final e in items)
-            if (e is PopupMenuItem<String>) InkWell(onTap: () => Navigator.pop(ctx, e.value), child: Padding(padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12), child: e.child)) else const Divider(),
+            if (e is PopupMenuItem<String>) InkWell(borderRadius: BorderRadius.circular(12), onTap: () => Navigator.pop(ctx, e.value), child: Padding(padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12), child: e.child)) else const Divider(),
         ]),
       ),
     );
@@ -51,11 +55,18 @@ Future<void> showChatMenu(BuildContext context, Session s, Map<String, dynamic> 
     case 'archive':
       await s.meta(id, archived: !archived);
       if (context.mounted) toast(context, archived ? 'Chat recuperado del archivo' : 'Chat archivado');
+    case 'export':
+      try {
+        final r = await s.client.q('md_export', {'chatId': id});
+        if (context.mounted) toast(context, 'Exportado en ${r['path']}');
+      } catch (_) {
+        if (context.mounted) toast(context, 'No se pudo exportar');
+      }
     case 'rename':
       final ctl = TextEditingController(text: '${c['title']}');
       final t = await showDialog<String>(
         context: context,
-        builder: (ctx) => AlertDialog(
+        builder: (ctx) => KDialog(
           title: const KText('Renombrar chat'),
           content: SizedBox(width: 380, child: TextField(controller: ctl, autofocus: true, maxLength: 80, onSubmitted: (x) => Navigator.pop(ctx, x))),
           actions: [
@@ -76,7 +87,7 @@ Future<void> showChatMenu(BuildContext context, Session s, Map<String, dynamic> 
       if (!context.mounted) return;
       await showDialog<void>(
         context: context,
-        builder: (ctx) => AlertDialog(
+        builder: (ctx) => KDialog(
           title: const KText('Lo último que se envió a la IA'),
           content: SizedBox(
             width: 640,
@@ -88,7 +99,7 @@ Future<void> showChatMenu(BuildContext context, Session s, Map<String, dynamic> 
                 child: Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(color: k.bg, borderRadius: BorderRadius.circular(10), border: Border.all(color: k.line)),
+                  decoration: BoxDecoration(color: k.bg, borderRadius: BorderRadius.circular(15), border: Border.all(color: k.line)),
                   child: SingleChildScrollView(child: SelectableText(txt, style: mono(ctx, 11.5, col: k.fg))),
                 ),
               ),

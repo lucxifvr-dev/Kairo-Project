@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import '../app_paths.dart';
 
 final _rnd = Random.secure();
 List<int> randomBytes(int n) => List.generate(n, (_) => _rnd.nextInt(256));
@@ -78,14 +79,16 @@ PairInfo? decodeToken(String t) {
 }
 
 class Device {
-  Device(this.id, this.name, this.hash, this.created, {this.lastSeen, this.revoked = false});
+  Device(this.id, this.name, this.hash, this.created, {this.lastSeen, this.revoked = false, this.limited = false});
   final String id, name, hash;
   final int created;
   int? lastSeen;
   bool revoked;
+  /// Móvil «limitado»: solo música, volumen, presentaciones, bloquear y ver el estado (sin chat ni archivos).
+  bool limited;
 
   Map<String, Object?> toJson() =>
-      {'id': id, 'name': name, 'hash': hash, 'created': created, 'lastSeen': lastSeen, 'revoked': revoked};
+      {'id': id, 'name': name, 'hash': hash, 'created': created, 'lastSeen': lastSeen, 'revoked': revoked, if (limited) 'limited': true};
 
   static Device fromJson(Map<String, dynamic> j) => Device(
         j['id'] as String,
@@ -94,6 +97,7 @@ class Device {
         j['created'] as int,
         lastSeen: j['lastSeen'] as int?,
         revoked: j['revoked'] == true,
+        limited: j['limited'] == true,
       );
 }
 
@@ -104,7 +108,7 @@ class DeviceStore {
   late File _f;
 
   Future<void> load() async {
-    final dir = Platform.environment['APPDATA'] ?? Directory.systemTemp.path;
+    final dir = appDataBase;
     _f = File('$dir${Platform.pathSeparator}Kairo${Platform.pathSeparator}devices.json');
     if (await _f.exists()) {
       try {
@@ -136,6 +140,14 @@ class DeviceStore {
 
   Future<void> touch(Device d) async {
     d.lastSeen = DateTime.now().millisecondsSinceEpoch;
+    await _save();
+  }
+
+  Future<void> setLimited(String id, bool v) async {
+    for (final d in devices.value) {
+      if (d.id == id) d.limited = v;
+    }
+    devices.value = [...devices.value];
     await _save();
   }
 

@@ -11,8 +11,12 @@ import 'chat.dart';
 import 'desktop.dart';
 import 'guard.dart';
 import 'kit.dart';
+import 'lock.dart';
 import 'mobile.dart';
+import 'titlebar.dart' show winMin;
 import 'tray.dart';
+import 'mini.dart';
+import 'pc.dart';
 
 class KairoApp extends StatelessWidget {
   const KairoApp({super.key});
@@ -24,17 +28,36 @@ class KairoApp extends StatelessWidget {
           debugShowCheckedModeBanner: false,
           theme: kairoTheme(Brightness.light),
           darkTheme: kairoTheme(Brightness.dark),
-          themeMode: Prefs.instance.mode,
+          themeMode: Prefs.instance.effectiveMode,
           builder: (ctx, child) => MediaQuery(
             data: MediaQuery.of(ctx).copyWith(textScaler: TextScaler.linear(Prefs.instance.textScale)),
             child: Listener(
               onPointerDown: (_) => Guard.instance.activity(),
               child: ListenableBuilder(
                 listenable: Guard.instance,
-                builder: (_, __) => Stack(children: [
-                  child ?? const SizedBox.shrink(),
-                  if (Guard.instance.locked) const Positioned.fill(child: LockScreen()),
-                ]),
+                builder: (_, __) => ValueListenableBuilder<bool>(
+                  valueListenable: KTray.instance.menuOpen,
+                  builder: (_, menu, __) => ValueListenableBuilder<double?>(
+                    valueListenable: LockWindow.instance.t,
+                    builder: (_, opening, __) {
+                      final locked = Guard.instance.locked || opening != null;
+                      return KBg(
+                        child: Stack(children: [
+                          // Solo se escala la app: el menú de la bandeja, el bloqueo y el modo mini tienen su propio tamaño.
+                          Positioned.fill(child: ExcludeFocus(excluding: locked || menu, child: _Min(child: UiScale(scale: Prefs.instance.uiScale, child: child ?? const SizedBox.shrink())))),
+                          if (locked) const Positioned.fill(child: LockScreen()),
+                          // El menú de la bandeja se dibuja encima de todo (la ventana se ha encogido a su tamaño).
+                          if (menu) const Positioned.fill(child: TrayMenuView()),
+                          // Modo mini: ventanita flotante con la hora, lo que viene y la música.
+                          ValueListenableBuilder<bool>(
+                            valueListenable: MiniMode.instance.active,
+                            builder: (_, on, __) => on && !menu ? const Positioned.fill(child: MiniView()) : const SizedBox.shrink(),
+                          ),
+                        ]),
+                      );
+                    },
+                  ),
+                ),
               ),
             ),
           ),
@@ -43,11 +66,37 @@ class KairoApp extends StatelessWidget {
       );
 }
 
+/// En las ventanas pequeñas (bloqueo, bandeja, mini) la app sigue dibujada detrás a un tamaño mínimo, sin apretarse.
+class _Min extends StatelessWidget {
+  const _Min({required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    if (!(Platform.isWindows || Platform.isLinux || Platform.isMacOS)) return child;
+    final m = MediaQuery.of(context), z = m.size;
+    if (z.width >= winMin.width && z.height >= winMin.height) return child;
+    final s = Size(z.width < winMin.width ? winMin.width : z.width, z.height < winMin.height ? winMin.height : z.height);
+    return ClipRect(
+      child: OverflowBox(
+        alignment: Alignment.topLeft,
+        minWidth: s.width,
+        maxWidth: s.width,
+        minHeight: s.height,
+        maxHeight: s.height,
+        child: MediaQuery(data: m.copyWith(size: s), child: child),
+      ),
+    );
+  }
+}
+
 /// Estado compartido de la app: conexión, lista de chats y (en Windows) el anfitrión.
 class Session extends ChangeNotifier {
   Session({this.host});
   final HostServer? host;
   final client = ClientConn();
+
+  /// Datos en vivo de la PC (el día, música, sonido…), compartidos por todas las pantallas.
+  late final PcState pc = PcState(this);
   final phoneChain = AiChain(); // IAs del móvil para el modo PC apagada
   List<Map<String, dynamic>> all = [];
   bool showArchived = false;
@@ -56,6 +105,8 @@ class Session extends ChangeNotifier {
   String? currentId;
   bool listLoading = false;
   StreamSubscription<String>? _notes;
+  StreamSubscription<void>? _chg;
+  bool listLoaded = false; // ya se recibió la lista al menos una vez
   final notices = StreamController<String>.broadcast();
 
   bool get isHost => host != null;
@@ -77,6 +128,7 @@ class Session extends ChangeNotifier {
       notices.add(t);
       Notifier.instance.show('Kairo', t);
     });
+    _chg = client.chatChanges.listen((_) => refresh());
     client.state.addListener(_onState);
     // Botones de las notificaciones: «Rechazar» directo; «Permitir» pasa por la tarjeta del chat (con huella si está activa).
     Notifier.instance.onAction = (action, payload) {
@@ -145,6 +197,7 @@ class Session extends ChangeNotifier {
     notifyListeners();
     try {
       all = await client.chatList();
+      listLoaded = true;
     } catch (_) {}
     listLoading = false;
     notifyListeners();
@@ -186,6 +239,7 @@ class Session extends ChangeNotifier {
   @override
   void dispose() {
     _notes?.cancel();
+    _chg?.cancel();
     notices.close();
     client.state.removeListener(_onState);
     super.dispose();
@@ -199,7 +253,7 @@ class Root extends StatefulWidget {
 }
 
 class _RootState extends State<Root> {
-  late final Session s = Session(host: Platform.isWindows ? HostServer() : null);
+  late final Session s = Session(host: Platform.isWindows || Platform.isLinux || Platform.isMacOS ? HostServer() : null);
   bool ready = false, bridge = false;
 
   @override
@@ -209,6 +263,7 @@ class _RootState extends State<Root> {
   }
 
   Future<void> _boot() async {
+    MiniMode.instance.session = s;
     await Guard.instance.load();
     if (!s.isHost) {
       await Notifier.instance.init();
@@ -247,18 +302,20 @@ class _RootState extends State<Root> {
   }
 }
 
+/// Arranque: el símbolo aparece y la línea de luz se abre. No retrasa el arranque.
 class Splash extends StatelessWidget {
   const Splash({super.key});
   @override
-  Widget build(BuildContext context) => Scaffold(
-        body: Center(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            const KLogo(56, tile: true),
-            const SizedBox(height: 18),
-            SizedBox(width: 120, child: LinearProgressIndicator(minHeight: 2, borderRadius: BorderRadius.circular(2))),
-            const SizedBox(height: 28),
-            const Signature(),
-          ]),
-        ),
+  Widget build(BuildContext context) => Center(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Appear(dy: 0, ms: 500, child: KLogo(96)),
+          const SizedBox(height: 26),
+          TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: 120),
+            duration: Duration(milliseconds: motionOn ? 900 : 0),
+            curve: Curves.easeOutCubic,
+            builder: (_, w, __) => SizedBox(width: w, child: const NowLine()),
+          ),
+        ]),
       );
 }

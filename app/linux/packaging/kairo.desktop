@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Kairo
+Comment=Asistente que controla tu PC desde el móvil
+Exec=kairo
+Icon=kairo
+Terminal=false
+Categories=Utility;
+StartupWMClass=kairo

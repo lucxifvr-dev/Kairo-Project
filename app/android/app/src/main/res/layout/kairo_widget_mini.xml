@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/wm_root" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:gravity="center" android:padding="8dp" android:background="@drawable/widget_bg">
+    <FrameLayout android:layout_width="34dp" android:layout_height="34dp">
+        <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:src="@mipmap/ic_launcher" android:contentDescription="Kairo"/>
+        <View android:id="@+id/wm_dot" android:layout_width="9dp" android:layout_height="9dp" android:layout_gravity="bottom|end" android:background="@drawable/widget_dot_off"/>
+    </FrameLayout>
+    <TextView android:id="@+id/wm_label" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="6dp"
+        android:text="Encender" android:textColor="#F2F5FB" android:textSize="11sp" android:maxLines="1"/>
+</LinearLayout>

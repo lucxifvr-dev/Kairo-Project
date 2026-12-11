@@ -39,3 +39,6 @@ debug-info/
 .idea/
 .vscode/
 .vs/
+
+# Bocetos y notas de trabajo
+bocetos/

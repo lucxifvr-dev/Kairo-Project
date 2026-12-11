@@ -1,5 +1,40 @@
 # Registro de cambios
 
+## 1.2.0
+- **Diseño nuevo** en la PC y el móvil: Inicio, Controles, Reglas y Ajustes; temas Ónix y Platino; interfaz en inglés.
+- **Rendimiento**: Skia en Windows en vez de Impeller, capas propias para fondo y paneles, y pausa completa al ocultarse.
+- **Seguridad**: origen fijo de las actualizaciones con huella obligatoria, identidad de la PC por id, rechazo de conexiones
+  desde webs, cliente web que valida la IP real, lista de tipos que se pueden abrir, zips comprobados, PIN con espera
+  creciente, carpeta protegida del Guardián y permisos mínimos en GitHub Actions.
+
+Notas completas de la versión: [ACTUALIZACION-1.2.0.md](ACTUALIZACION-1.2.0.md). Incluye también lo que iba a ser la 1.1.1 (Guardián).
+
+- **Linux y macOS** (anfitrión): volumen, música, portapapeles, energía, bloqueo, carpetas, programas básicos, archivos
+  y estado del sistema con las herramientas de cada sistema. Icono en la bandeja con menú nativo. Se compilan gratis
+  en GitHub Actions al publicar una release (`.tar.gz` para Linux con `instalar.sh`, `.dmg` sin firma para macOS).
+  El control de pantalla, el touchpad, AnyDesk, el Guardián y la limpieza siguen siendo solo de Windows.
+- **Android**: mosaicos en los ajustes rápidos (Bloquear PC, Detener todo, Encender PC, Hablar con Kairo), atajos al
+  mantener pulsado el icono (también para Google Assistant: «Ok Google, abre Bloquear PC en Kairo») y dos widgets
+  nuevos: mínimo 1×1 (estado y encender) y mando 4×1 (música, silencio y bloquear).
+- **Descargar en la PC**: comparte un enlace con Kairo → «Descargar en la PC» (va a Descargas/Kairo y no se abre solo).
+  «Abrir en la PC» ya no pasa por la IA.
+- **Avisos al móvil**: cuando alguien desbloquea la PC o inicia sesión, disco casi lleno, batería baja y CPU al máximo.
+- **Resumen semanal** los lunes, calculado en la PC sin gastar tokens.
+- **Limpieza de la PC** (Windows): «limpia mi PC» mide primero lo que se liberaría (temporales, Papelera, miniaturas)
+  y pide confirmación antes de borrar.
+- **Actualización del APK** desde GitHub: aviso una vez al día y descarga con un toque.
+- **Paleta «Sistema»**: toma el color de acento de Windows o de Material You (Android 12+).
+- Animación de arranque con la marca.
+- Wake-on-LAN revisado: el paquete se comprueba con una prueba que lo envía por la red local de verdad.
+
+### Guardián de Kairo (incluido en 1.2.0)
+- **Guardián de Kairo**: servicio de Windows opcional (≈4 MB de RAM, 0 % de CPU en reposo). Mantiene Tailscale conectado
+  (abre su app si hace falta) y acepta órdenes firmadas del móvil para **abrir Kairo** o **apagar, reiniciar, suspender
+  o cancelar el apagado** aunque Kairo esté cerrado. Funciona por la red local y por Tailscale.
+- Kairo arranca con Windows directamente en la bandeja (`--minimized`).
+- El instalador pasa a `Program Files` (necesario para un servicio seguro), abre en el cortafuegos solo lo justo
+  (Kairo TCP 8765 desde Tailscale; Guardián UDP 8767 desde la red local y Tailscale) y lo quita todo al desinstalar.
+
 ## 1.1.0
 
 ### Novedades

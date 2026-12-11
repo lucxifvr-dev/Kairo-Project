@@ -74,6 +74,13 @@ Future<void> main() async {
       check('Ruta HTTP «$p» no expone nada', true, 'conexión rechazada');
     }
   }
+  try {
+    final w = await WebSocket.connect('ws://127.0.0.1:$port/ws', headers: {'Origin': 'https://web-cualquiera.example'});
+    await w.close();
+    check('Una web del navegador no puede conectarse', false);
+  } catch (_) {
+    check('Una web del navegador no puede conectarse', true);
+  }
   c.close();
   check('El servidor sigue vivo tras todo lo anterior', await open() != null);
   // Fuerza bruta: tras muchos fallos seguidos el anfitrión bloquea conexiones nuevas un minuto.

@@ -8,20 +8,35 @@
 ## Descargar
 | Plataforma | Archivo |
 |---|---|
-| Windows 10/11 (64 bits) | [`instaladores/Kairo-Setup-1.1.0.exe`](instaladores/Kairo-Setup-1.1.0.exe) |
-| Android 8+ (casi todos los móviles) | [`instaladores/Kairo-1.1.0-android.apk`](instaladores/Kairo-1.1.0-android.apk) |
+| Windows 10/11 (64 bits) | [`Kairo-Setup-1.2.0.exe`](https://github.com/lucxifvr-dev/Kairo-Project/releases/latest) |
+| Android 8+ (casi todos los móviles) | [`Kairo-1.2.0-android.apk`](https://github.com/lucxifvr-dev/Kairo-Project/releases/latest) |
 
 Huellas SHA-256 para verificar la descarga:
 ```
-f64142f6c80241eb6612233cebb273f07514f36c1d1519feb37a2282d04e924b  Kairo-Setup-1.1.0.exe
-76cc1a9bc43b9b4172f172b54e3bb6b735b059e1fdbf9bcc2378de9ba8b95692  Kairo-1.1.0-android.apk
+343b1cac10056924f3ddd48ade757264e781fccb85e204ed67da220db01a4eb5  Kairo-Setup-1.2.0.exe
+69a8289c36e686fd8162734f6637d53a48da808fbd3f95ab81368f536e1cf7de  Kairo-1.2.0-android.apk
 ```
+
+**Requisitos:** PC con **Windows 10/11 (64 bits)** y móvil **Android 8+**. No hay versión para iPhone.
+
+**Linux y macOS (anfitrión, versión preliminar):** cada release adjunta `kairo-…-linux-x64.tar.gz` (descomprime y ejecuta
+`./instalar.sh`) y `Kairo-…-macos.dmg` (sin firma de Apple: la primera vez, clic derecho › Abrir). Los compila GitHub
+Actions (`.github/workflows/escritorio.yml`). Funcionan el chat, las IAs, el móvil, archivos, volumen, música,
+portapapeles, energía y bloqueo. Lo que depende de Windows (control de pantalla, touchpad, AnyDesk, Guardián, limpieza,
+brillo y salidas de audio) no aparece en esos sistemas. En Linux conviene tener `playerctl`, `wl-clipboard` o `xclip`
+y `pactl`.
 
 **Primeros pasos**
 1. Instala [Tailscale](https://tailscale.com/download) (gratis) en el PC y en el móvil con la misma cuenta.
 2. Instala Kairo en el PC y sigue la bienvenida: pega una clave gratuita de IA (por ejemplo de
    [Google AI Studio](https://aistudio.google.com/apikey) o [Groq](https://console.groq.com/keys)) y genera el código QR.
 3. Instala el APK en el móvil (permite «instalar apps desconocidas») y escanea el código.
+4. Recomendado: en Tailscale › Settings activa **Run unattended** para que siga conectado aunque cierres su ventana.
+
+**Guardián de Kairo** (opcional en el instalador): un servicio de Windows de unos 4 MB y 0 % de CPU que mantiene
+Tailscale conectado y permite, desde el móvil, **abrir Kairo** o **apagar, reiniciar o suspender la PC aunque Kairo esté cerrado**.
+Las órdenes van firmadas con una clave que solo conoce tu móvil vinculado, caducan a los 90 s y solo se aceptan desde
+tu red local o Tailscale.
 
 > **Descargas oficiales:** solo las de este repositorio y [lucxifvr-dev.github.io](https://lucxifvr-dev.github.io).
 > Los APK oficiales van firmados con el certificado indicado en [TRADEMARKS.md](TRADEMARKS.md#descargas-oficiales).
@@ -34,19 +49,25 @@ Kairo es una app nativa en **Flutter**. El PC con Windows es el **anfitrión**: 
 con las IAs. El móvil Android es el **mando**: chat, confirmaciones, notificaciones, voz y encendido remoto.
 
 ## Funciones
-- Chat con una cadena de IAs gratuitas (Gemini, Groq, OpenRouter, Mistral y Ollama local) con relevo automático,
+Novedades de esta versión: **[docs/ACTUALIZACION-1.2.0.md](docs/ACTUALIZACION-1.2.0.md)**.
+
+- **Inicio** con lo que has hecho hoy, lo que viene y la caja para pedir algo; **Controles**, **Reglas** y **Ajustes** con buscador.
+- Chat con una cadena de IAs gratuitas (Gemini, Groq, OpenRouter, Mistral, Cohere, NVIDIA… y Ollama local) con relevo automático,
   comprobación real de cada proveedor y elección según la tarea.
 - Acciones en el PC con tres niveles fijos de seguridad: **libres**, **con confirmación** y **bloqueadas**.
   La IA nunca decide sus propios permisos.
 - Control de pantalla (UI Automation + capturas de la ventana activa), lectura de Word/PDF (OCR de Windows),
   Spotify, audio, energía, notas, recordatorios, temporizadores, recetas y comandos con barra (`/ayuda`).
+- Ligera: oculta en la bandeja no gasta procesador. Interfaz en español e inglés, temas oscuro y claro.
 - Móvil: vinculación por QR, voz y manos libres, huella para aprobar, ver la pantalla del PC con touchpad,
-  archivos y portapapeles, widget, «Compartir con Kairo» y modo sin PC.
+  archivos y portapapeles, tres widgets, mosaicos de ajustes rápidos, atajos (también por Google Assistant),
+  «Compartir con Kairo» (abrir o descargar enlaces en la PC) y modo sin PC.
+- Avisos al móvil (desbloqueo de la PC, disco lleno, batería baja, CPU al máximo) y resumen semanal sin IA.
 - Encendido remoto por Wake-on-LAN y puente opcional con una TV box Android.
 - Privacidad: datos solo en el PC, ocultación de datos sensibles antes de enviar a una IA, chats de incógnito,
   copia cifrada con contraseña (AES-256-GCM) y conexión por Tailscale.
 
-Más detalle en [`docs/CHANGELOG.md`](docs/CHANGELOG.md) y en la documentación de diseño de [`docs/`](docs/).
+Más detalle en [`docs/CHANGELOG.md`](docs/CHANGELOG.md).
 
 ## Requisitos
 - [Flutter](https://flutter.dev) estable (Dart 3.13 o superior).
@@ -59,7 +80,14 @@ Más detalle en [`docs/CHANGELOG.md`](docs/CHANGELOG.md) y en la documentación 
 cd app
 flutter pub get
 flutter build windows --release
-flutter build apk --release --split-per-abi
+flutter build apk --release --target-platform android-arm,android-arm64
+flutter build linux --release   # en Linux (paquetes: libgtk-3-dev libsecret-1-dev libayatana-appindicator3-dev)
+flutter build macos --release   # en un Mac con Xcode
+```
+El Guardián se compila con el compilador de C# que ya trae Windows (no hay que instalar nada):
+```powershell
+cd guard
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize /target:exe /out:KairoGuard.exe /r:System.ServiceProcess.dll KairoGuard.cs
 ```
 El instalador de Windows se genera con [Inno Setup](https://jrsoftware.org/isinfo.php) a partir de `installer/kairo.iss`.
 
@@ -90,7 +118,8 @@ app/lib/net       anfitrión, cliente, vinculación, puente, copias, Spotify
 app/lib/chat      historial y memoria
 app/lib/ui        interfaz (escritorio y móvil)
 installer/        instalador de Windows (Inno Setup)
-docs/             diseño, decisiones y cambios
+guard/            Guardián (servicio de Windows en C#)
+docs/             novedades y registro de cambios
 ```
 
 ## Licencia y marca

@@ -1,15 +1,14 @@
-import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:qr_flutter/qr_flutter.dart';
-import '../ai/chain.dart';
 import 'app.dart';
+import 'guard.dart';
+import '../net/host.dart' show hostHealth;
 import 'i18n.dart';
-import 'icons.dart';
 import 'kit.dart';
-import 'settings_extra.dart';
+import 'settings.dart' show PairDialog, askPin, openWeb;
+import 'titlebar.dart';
 
-/// Bienvenida al primer arranque en la PC: 5 pasos cortos.
+/// Bienvenida en la PC: cuatro pasos cortos (IA, red privada, móvil y PIN). Todos se pueden dejar para luego.
 class Onboarding extends StatefulWidget {
   const Onboarding(this.s, {super.key, required this.onDone, required this.onOpenAis});
   final Session s;
@@ -20,12 +19,13 @@ class Onboarding extends StatefulWidget {
 
 class _OnboardingState extends State<Onboarding> {
   int step = 0;
-  String? token;
-  Timer? _t;
+  bool busy = false;
+  String msg = '';
+  final key1 = TextEditingController();
 
   @override
   void dispose() {
-    _t?.cancel();
+    key1.dispose();
     super.dispose();
   }
 
@@ -36,119 +36,149 @@ class _OnboardingState extends State<Onboarding> {
     widget.onDone();
   }
 
+  void _next() {
+    if (step == 3) {
+      _finish();
+    } else {
+      setState(() {
+        step++;
+        msg = '';
+      });
+    }
+  }
+
+  /// Paso 1: guarda la clave de Gemini, la prueba y elige el mejor modelo.
+  Future<void> _gemini() async {
+    final ch = widget.s.host!.chain, v = key1.text.trim();
+    if (v.isEmpty) return setState(() => msg = 'Pega la clave o pulsa «Lo haré luego»');
+    setState(() {
+      busy = true;
+      msg = 'Probando la clave';
+    });
+    try {
+      await ch.setKey('gemini', v);
+      final r = await ch.autoPick('gemini', (_) {});
+      if (!mounted) return;
+      if (ch.states.value['gemini']?.status == 'Disponible') return _next();
+      setState(() => msg = r);
+    } catch (_) {
+      if (mounted) setState(() => msg = 'Esa clave no funciona. Cópiala entera y prueba otra vez.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final k = K.of(context);
-    final h = widget.s.host!;
-    final pages = <(String, String, Widget)>[
-      (
-        'Bienvenido a Kairo',
-        'Tu PC, a una orden de distancia. Escribe o habla con Kairo desde la PC o el móvil y él hará las tareas por ti, usando solo IAs y servicios gratuitos.',
-        const Column(children: [KLogo(84, tile: true), SizedBox(height: 18), Signature(size: 12)]),
-      ),
-      (
-        'Conecta una IA gratuita',
-        'Pega una clave gratuita (sin tarjeta) de Gemini, Groq u OpenRouter. Kairo la prueba de verdad y elige el mejor modelo.',
-        ValueListenableBuilder<Map<String, ProviderState>>(
-          valueListenable: h.chain.states,
-          builder: (_, st, __) => Column(children: [
-            for (final c in h.chain.cfgs.value)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Row(children: [
-                  Dot(st[c.id]?.status == 'Disponible' ? k.green : (st[c.id]?.status == 'Sin configurar' ? k.mute : k.amber)),
-                  const SizedBox(width: 10),
-                  Expanded(child: Text(c.name, style: body(context, 13.5, w: FontWeight.w600))),
-                  Text(st[c.id]?.status ?? '', style: mono(context, 11, col: k.dim)),
-                ]),
+    final ready = widget.s.host!.chain.states.value.values.any((x) => x.status == 'Disponible');
+    final (String t, String d, Widget? body, String ok, VoidCallback on) = switch (step) {
+      0 => (
+          'Conecta una IA gratis',
+          'Saca una clave en Google AI Studio, sin tarjeta, y pégala aquí. Kairo hace el resto.',
+          Column(children: [
+            SizedBox(
+              width: 400,
+              height: 46,
+              child: TextField(
+                controller: key1,
+                obscureText: true,
+                style: ts(15, c: k.fg),
+                decoration: InputDecoration(
+                  hintText: tr('Clave de Gemini'),
+                  hintStyle: ts(15, c: k.mute),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: k.accent)),
+                ),
+                onSubmitted: (_) => _gemini(),
               ),
+            ),
             const SizedBox(height: 10),
-            Btn('Configurar las IAs', icon: KI.sparkle, kind: BtnKind.primary, onTap: () async {
-              await _finish();
-              widget.onOpenAis();
-            }),
-          ]),
-        ),
-      ),
-      (
-        'Red privada con Tailscale',
-        'Tailscale (gratis) une tu PC y tu móvil con una red cifrada, también fuera de casa. Instálalo en ambos con la misma cuenta.',
-        ValueListenableBuilder<String>(
-          valueListenable: h.bindInfo,
-          builder: (_, b, __) => Column(children: [
-            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-              Dot(b.contains('(Tailscale)') ? k.green : k.amber),
-              const SizedBox(width: 10),
-              Text(b.contains('(Tailscale)') ? 'Tailscale detectado ✓' : 'Tailscale no detectado', style: body(context, 14, w: FontWeight.w600)),
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              Btn('Abrir Google AI Studio', small: true, onTap: () => openWeb('aistudio.google.com/apikey')),
+              const SizedBox(width: 8),
+              Btn('Tengo otra IA', small: true, onTap: () async {
+                await _finish();
+                widget.onOpenAis();
+              }),
             ]),
-            const SizedBox(height: 12),
-            if (!b.contains('(Tailscale)'))
-              Btn('Descargar Tailscale', icon: KI.download, onTap: () => Process.run('rundll32', ['url.dll,FileProtocolHandler', 'https://tailscale.com/download/windows'])),
           ]),
+          'Continuar',
+          ready && key1.text.isEmpty ? _next : _gemini,
         ),
-      ),
-      (
-        'Vincula tu móvil',
-        'Instala Kairo en Android y escanea este código. Sirve una sola vez y caduca en 5 minutos.',
-        token == null
-            ? Btn('Generar código', icon: KI.qr, kind: BtnKind.primary, onTap: () {
-                final t = h.newPairToken();
-                if (t == null) return toast(context, 'El anfitrión no está escuchando');
-                setState(() => token = t);
-              })
-            : Column(children: [
-                Container(decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)), padding: const EdgeInsets.all(10), child: QrImageView(data: token!, size: 170)),
-                const SizedBox(height: 8),
-                SelectableText(token!, style: mono(context, 11.5, col: k.fg)),
-              ]),
-      ),
-      (
-        'Seguridad',
-        'Las acciones delicadas siempre piden confirmación y lo peligroso está bloqueado. Puedes poner un PIN a Kairo en esta PC.',
-        const GuardSection(),
-      ),
-    ];
-    final p = pages[step];
-    return Scaffold(
-      body: BrandGlow(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 560),
-            child: Padding(
-              padding: const EdgeInsets.all(28),
-              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                Row(children: [
-                  for (var i = 0; i < pages.length; i++)
-                    Expanded(
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 250),
-                        height: 3,
-                        margin: const EdgeInsets.symmetric(horizontal: 3),
-                        decoration: BoxDecoration(color: i <= step ? k.accent : k.line2, borderRadius: BorderRadius.circular(2)),
-                      ),
-                    ),
-                ]),
-                const SizedBox(height: 26),
-                KText('// paso ${step + 1} de ${pages.length}', style: mono(context, 12, col: k.accent)),
-                const SizedBox(height: 8),
-                Appear(key: ValueKey(step), child: Text(tr(p.$1), style: display(context, 30))),
+      1 => (
+          'Une la PC y el móvil',
+          'Tailscale, gratis, crea una red privada entre los dos que también funciona fuera de casa. Instálalo en ambos con la misma cuenta.',
+          ValueListenableBuilder<Map<String, Object?>>(
+            valueListenable: hostHealth,
+            builder: (_, h, __) => h['ts'] == 'ok'
+                ? Row(mainAxisSize: MainAxisSize.min, children: [Dot(k.accent, pulse: true), const SizedBox(width: 10), KText('Tailscale ya funciona en esta PC', style: ts(15, c: k.fg))])
+                : Btn('Descargar Tailscale', onTap: () => openWeb('tailscale.com/download')),
+          ),
+          'Continuar',
+          _next,
+        ),
+      2 => (
+          'Vincula tu móvil',
+          'Instala Kairo en el móvil y escanea el código. Así controlas la PC desde cualquier sitio.',
+          Btn('Mostrar el código', onTap: () async {
+            final h = widget.s.host!, tk = h.newPairToken();
+            if (tk == null) return toast(context, 'Kairo no está escuchando: reinícialo');
+            await showDialog<void>(context: context, builder: (_) => PairDialog(widget.s, tk));
+            h.pairExpiry.value = null;
+          }),
+          'Continuar',
+          _next,
+        ),
+      _ => (
+          'Ponle un PIN',
+          'Si alguien más usa esta PC, Kairo pedirá tu PIN al abrirse. Lo delicado siempre te pregunta antes, con PIN o sin él.',
+          ListenableBuilder(listenable: Guard.instance, builder: (_, __) => Guard.instance.hasPin ? KText('PIN guardado', style: ts(15, c: k.act)) : Btn('Elegir un PIN', onTap: () => askPin(context))),
+          'Empezar',
+          _finish,
+        ),
+    };
+    return Stack(children: [
+      const Positioned(left: 0, right: 0, top: 0, height: 60, child: KTitleBar()),
+      if (Platform.isWindows) const Positioned(right: 0, top: 0, height: 60, child: KCaption()),
+      Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 40),
+          child: Column(children: [
+            const Glass(radius: 26, width: 104, height: 104, child: Center(child: KLogo(88))),
+            const SizedBox(height: 26),
+            KSwitch(
+              id: step,
+              child: Column(children: [
+                KText(t, textAlign: TextAlign.center, style: display(context, 30)),
                 const SizedBox(height: 10),
-                Text(tr(p.$2), style: dim(context, 14.5)),
+                ConstrainedBox(constraints: const BoxConstraints(maxWidth: 430), child: KText(d, textAlign: TextAlign.center, style: ts(16, c: k.ink2, h: 1.5))),
                 const SizedBox(height: 26),
-                Appear(key: ValueKey('b$step'), child: Center(child: p.$3)),
-                const SizedBox(height: 30),
-                Row(children: [
-                  TextButton(onPressed: _finish, child: KText('Saltar', style: body(context, 13, col: k.mute))),
-                  const Spacer(),
-                  if (step > 0) ...[Btn('Atrás', kind: BtnKind.ghost, onTap: () => setState(() => step--)), const SizedBox(width: 8)],
-                  Btn(step == pages.length - 1 ? 'Empezar' : 'Siguiente', kind: BtnKind.primary, icon: step == pages.length - 1 ? KI.check : KI.chevronRight,
-                      onTap: () => step == pages.length - 1 ? _finish() : setState(() => step++)),
-                ]),
+                ?body,
               ]),
             ),
-          ),
+            if (msg.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 12), child: Text(tr(msg), style: ts(13.5, c: k.mute))),
+            const SizedBox(height: 22),
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              if (step < 3) ...[Btn(step == 0 ? 'Lo haré luego' : 'Ahora no', onTap: _next), const SizedBox(width: 10)],
+              Btn(ok, kind: BtnKind.primary, busy: busy, onTap: on),
+            ]),
+            const SizedBox(height: 34),
+            Semantics(
+              label: 'Paso ${step + 1} de 4',
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                for (var i = 0; i < 4; i++)
+                  GestureDetector(
+                    onTap: () => setState(() => step = i),
+                    child: Container(width: 7, height: 7, margin: const EdgeInsets.symmetric(horizontal: 4), decoration: BoxDecoration(color: i == step ? k.fg : k.q2, shape: BoxShape.circle)),
+                  ),
+              ]),
+            ),
+          ]),
         ),
       ),
-    );
+    ]);
   }
 }

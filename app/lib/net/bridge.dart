@@ -19,8 +19,11 @@ List<int>? parseMac(String? mac) {
 }
 
 /// Envía el paquete mágico de Wake-on-LAN a todas las redes locales (no a Tailscale).
+/// Paquete mágico: 6 bytes 0xFF y la MAC repetida 16 veces (102 bytes).
+List<int> magicPacket(List<int> mac) => [...List.filled(6, 255), for (var i = 0; i < 16; i++) ...mac];
+
 Future<int> sendMagicPacket(List<int> mac) async {
-  final pkt = <int>[...List.filled(6, 255), for (var i = 0; i < 16; i++) ...mac];
+  final pkt = magicPacket(mac);
   final targets = <String>{'255.255.255.255'};
   try {
     for (final ni in await NetworkInterface.list(type: InternetAddressType.IPv4)) {

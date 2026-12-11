@@ -6,6 +6,8 @@ import '../net/stores.dart';
 import 'gemini.dart';
 import 'openai_compat.dart';
 import 'secure.dart';
+import '../app_paths.dart';
+export 'types.dart' show AiError;
 
 class ProviderCfg {
   ProviderCfg(this.id, this.name, this.kind, this.baseUrl, {this.needsKey = true, this.needsAccount = false, this.enabled = true});
@@ -46,6 +48,12 @@ class AiChain {
         ProviderCfg('groq', 'Groq', 'openai', 'https://api.groq.com/openai/v1'),
         ProviderCfg('mistral', 'Mistral', 'openai', 'https://api.mistral.ai/v1'),
         ProviderCfg('openrouter', 'OpenRouter', 'openai', 'https://openrouter.ai/api/v1'),
+        ProviderCfg('nvidia', 'NVIDIA', 'openai', 'https://integrate.api.nvidia.com/v1'),
+        ProviderCfg('cohere', 'Cohere', 'openai', 'https://api.cohere.ai/compatibility/v1'),
+        ProviderCfg('zai', 'Z.ai (GLM)', 'openai', 'https://api.z.ai/api/paas/v4'),
+        ProviderCfg('cloudflare', 'Cloudflare', 'openai', 'https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1', needsAccount: true),
+        // Sin cuenta ni clave: 1 respuesta cada 45 s. Es el penúltimo recurso, antes de la IA local.
+        ProviderCfg('pollinations', 'Pollinations (sin clave)', 'openai', 'https://text.pollinations.ai/openai', needsKey: false),
         ProviderCfg('ollama', 'IA local (Ollama)', 'openai', 'http://localhost:11434/v1', needsKey: false),
       ];
 
@@ -66,7 +74,7 @@ class AiChain {
   Future<void> load() async {
     if (_loaded) return;
     _loaded = true;
-    final base = Platform.environment['APPDATA'] ?? Directory.systemTemp.path;
+    final base = appDataBase;
     final dir = Directory('$base${Platform.pathSeparator}Kairo');
     await dir.create(recursive: true);
     _f = File('${dir.path}${Platform.pathSeparator}ai_chain.json');
@@ -83,14 +91,23 @@ class AiChain {
       for (final id in order) ...defs.where((d) => d.id == id),
       ...defs.where((d) => !order.contains(d.id)),
     ];
+    // Una IA recién añadida a Kairo entra antes de Pollinations, que es mucho más lenta.
+    final pol = list.indexWhere((c) => c.id == 'pollinations'), cf = list.indexWhere((c) => c.id == 'cloudflare');
+    if (pol >= 0 && cf > pol && (await _st.read(key: 'ai_cloudflare_model') ?? '').isEmpty) list.insert(pol, list.removeAt(cf));
     final o = list.indexWhere((c) => c.id == 'ollama');
     if (o >= 0) list.add(list.removeAt(o)); // la IA local siempre queda como último recurso
+    // La IA sin clave funciona desde el primer momento, sin configurar nada.
+    if ((await _st.read(key: 'ai_pollinations_model') ?? '').isEmpty) {
+      await _st.write(key: 'ai_pollinations_model', value: 'openai-fast');
+      await _st.write(key: 'ai_pollinations_tools', value: 'v2:1');
+    }
     for (final c in list) {
       if (en[c.id] == false) c.enabled = false;
     }
     cfgs.value = list;
     for (final k in ['key', 'model', 'acct', 'tools', 'manual']) {
-      await _st.delete(key: 'ai_cloudflare_$k'); // Cloudflare ya no existe: se borran sus credenciales
+      await _st.delete(key: 'ai_ollamacloud_$k'); // Ollama Cloud y Hugging Face quitaron su uso gratuito
+      await _st.delete(key: 'ai_huggingface_$k');
     }
     final us = (saved['usage'] as Map?) ?? {};
     for (final c in list) {
@@ -161,6 +178,7 @@ class AiChain {
   }
 
   bool _checking = false;
+  final _upgraded = <String>{}; // IAs a las que ya se les buscó un modelo mejor en esta sesión
 
   /// Comprueba todas las IAs activadas, de verdad, por la red.
   /// full=false: solo conexión, clave y modelo (sin gastar tokens).
@@ -195,10 +213,14 @@ class AiChain {
       switch (e.status) {
         case 401 || 403:
           _set(c, 'Clave no válida', e.friendly, wait: const Duration(hours: 1));
-        case 429:
+        case 402 || 429:
           _set(c, 'En espera (límite alcanzado)', e.friendly, wait: e.retryAfter ?? const Duration(minutes: 2));
         case 404:
           _set(c, 'Modelo no encontrado', e.friendly, wait: const Duration(minutes: 10));
+        case >= 500:
+          _cooldown(c, const Duration(minutes: 1), 'En espera (servicio saturado)');
+          _s(c.id).note = e.friendly;
+          _notify();
         default:
           _set(c, 'Error', e.friendly, wait: const Duration(minutes: 1));
       }
@@ -255,6 +277,16 @@ class AiChain {
       }
     } catch (e) {
       return _failState(c, e);
+    }
+    // Un modelo diminuto elegido solo (no a mano) se cambia por uno mejor: usaba herramientas que nadie había pedido.
+    final size = modelSize(model);
+    if (size != null && size < 7 && c.id != 'ollama' && await _st.read(key: 'ai_${id}_manual') != '1' && !_upgraded.contains(id)) {
+      _upgraded.add(id);
+      s.note = await autoPick(id, (t) {
+        s.note = t;
+        _notify();
+      });
+      if (s.status != 'Comprobando…') return s.status;
     }
     final known = await _st.read(key: 'ai_${id}_tools');
     await Future<void>.delayed(const Duration(milliseconds: 1200)); // límites por segundo (p. ej. Mistral)
@@ -340,6 +372,7 @@ class AiChain {
     await refresh();
   }
 
+  Future<bool> hasKey(String id) async => (await _st.read(key: 'ai_${id}_key') ?? '').isNotEmpty;
   Future<String?> getAccount(String id) => _st.read(key: 'ai_${id}_acct');
 
   Future<void> setModel(String id, String model) async {
@@ -463,10 +496,32 @@ class AiChain {
     return c.kind == 'gemini' ? GeminiProvider(key!, '').listModels() : OpenAiCompat(id, c.baseUrl, key, '').listModels();
   }
 
-  static int _score(String m) {
+  /// Tamaño del modelo en miles de millones de parámetros según su nombre («qwen2.5-7b» → 7), o null.
+  static double? modelSize(String m) {
+    final l = [for (final x in RegExp(r'(?<![\d.a-z])(\d+(?:\.\d+)?)b(?![a-z])').allMatches(m.toLowerCase())) double.parse(x[1]!)];
+    return l.isEmpty ? null : l.reduce((a, b) => a > b ? a : b);
+  }
+
+  /// Puntúa un modelo para elegirlo solo. Los diminutos quedan al final: confunden una charla con órdenes.
+  static int scoreModel(String m, {String provider = ''}) {
     final s = m.toLowerCase();
     var n = 0;
-    if (RegExp(r'gpt-oss|llama-?3\.[123]|llama-?4|qwen|mistral-(large|medium|small)|gemini.*flash|deepseek-v3|kimi|glm').hasMatch(s)) n += 3;
+    // Cloudflare reparte 10.000 «neuronas» al día: primero los buenos que menos gastan por mensaje.
+    if (provider == 'cloudflare') {
+      const best = ['glm-4.7-flash', 'qwen3-30b-a3b', 'gemma-4-26b', 'glm-5.3-flash', 'gpt-oss-20b', 'gpt-oss-120b'];
+      final i = best.indexWhere(s.contains);
+      if (i >= 0) return 30 - i;
+    }
+    if (provider == 'zai') return 30 - OpenAiCompat.zaiFree.indexOf(s);
+    final b = modelSize(s);
+    if (b != null) n += b < 7 ? -8 : b < 14 ? -1 : b < 60 ? 1 : 2;
+    // Mistral gratis: los modelos grandes responden «límite agotado» siempre; Ministral y Codestral sí funcionan.
+    if (provider == 'mistral') {
+      if (s.contains('ministral')) return 20 + (b ?? 0).round() ~/ 2 + (s.contains('latest') ? 1 : 0);
+      if (s.contains('codestral') && !s.contains('mamba')) return 15;
+    }
+    if (RegExp(r'coder|code|math|safety|roleplay|uncensored').hasMatch(s)) n -= 2;
+    if (RegExp(r'gpt-oss|llama-?3\.[123]|llama-?4|qwen|mistral-(large|medium|small)|gemini.*flash|deepseek-v[34]|kimi|glm|nemotron|command-(a|r)').hasMatch(s)) n += 3;
     if (s.contains('instruct') || s.contains('flash')) n += 1;
     if (RegExp(r'preview|exp|beta|vision|thinking|reason|r1').hasMatch(s)) n -= 2;
     return n;
@@ -505,14 +560,14 @@ class AiChain {
     final all = await listModels(id);
     if (all.isEmpty) return 'No hay modelos disponibles para esta clave.';
     final cands = [...all]..sort((a, b) {
-        final d = _score(b).compareTo(_score(a));
+        final d = scoreModel(b, provider: id).compareTo(scoreModel(a, provider: id));
         return d != 0 ? d : a.compareTo(b);
       });
     final key = await _st.read(key: 'ai_${id}_key');
     final take = cands.take(6).toList();
     String? textOnly;
     var limited = 0;
-    var lastLimit = '';
+    var lastLimit = '', lastErr = '';
     for (var i = 0; i < take.length; i++) {
       if (i > 0) await Future<void>.delayed(const Duration(milliseconds: 1500)); // respeta límites por segundo
       final m = take[i];
@@ -527,10 +582,12 @@ class AiChain {
           limited++;
           lastLimit = e.message;
           final w = e.retryAfter ?? const Duration(seconds: 3);
-          await Future<void>.delayed(w > const Duration(seconds: 12) ? const Duration(seconds: 12) : w);
+          await Future<void>.delayed(w > const Duration(seconds: 4) ? const Duration(seconds: 4) : w);
           continue;
         }
         if (e.status == 401 || e.status == 403) return 'Clave no válida: ${e.message}';
+        if (e.status == 402) lastLimit = e.message.isEmpty ? 'payment' : 'payment: ${e.message}';
+        lastErr = e.friendly;
         continue;
       } catch (_) {
         continue;
@@ -553,8 +610,11 @@ class AiChain {
       await refresh();
       return 'Elegido $textOnly (solo texto: esta IA no podrá controlar el PC).';
     }
+    if (RegExp(r'balance|recharge|payment|credit', caseSensitive: false).hasMatch(lastLimit)) {
+      return 'La clave funciona, pero este proveedor pide saldo para los modelos probados. No hace falta pagar: puedes usar otra IA gratuita.';
+    }
     if (limited > 0) return 'El proveedor está limitando las peticiones ahora mismo ($limited de ${take.length} modelos): $lastLimit';
-    return 'Ningún modelo probado respondió; revisa la clave o prueba otro proveedor.';
+    return 'Ningún modelo probado respondió${lastErr.isEmpty ? '; revisa la clave o prueba otro proveedor.' : ': $lastErr'}';
   }
 
   /// Al abrir la app: de la primera a la última IA, configura sola las que tienen credenciales
@@ -602,22 +662,36 @@ class AiChain {
     await checkAll(); // estado real de todas (sin gastar tokens si ya se conoce su capacidad)
   }
 
+  final _retry = <String, Timer>{};
+
   void _cooldown(ProviderCfg c, Duration d, String status) {
     final s = _s(c.id);
     s.until = DateTime.now().add(d);
     s.status = status;
+    s.checked = DateTime.now();
     _notify();
+    // Al acabar la espera se vuelve a comprobar sola (sin gastar tokens): así no se queda en rojo por un fallo pasajero.
+    _retry[c.id]?.cancel();
+    if (status.contains('límite')) return; // un cupo agotado no se ve sin gastar una petición: se sabrá al usarla
+    _retry[c.id] = Timer(d + const Duration(seconds: 1), () {
+      if (s.status == status && c.enabled) unawaited(check(c.id).then((_) {}, onError: (Object _) {}));
+    });
   }
 
   void _fail(ProviderCfg c, AiError e) {
-    if (e.status == 429) {
+    _s(c.id).note = e.friendly; // el motivo real, no el texto de la última comprobación buena
+    if (e.status == 429 || e.status == 402) {
       _cooldown(c, e.retryAfter ?? const Duration(minutes: 2), 'En espera (límite alcanzado)');
+    } else if (e.status == 413) {
+      _cooldown(c, e.retryAfter ?? const Duration(seconds: 20), 'En espera (límite alcanzado)'); // mensaje grande: otra IA lo atiende
     } else if (e.status == 401 || e.status == 403) {
       _cooldown(c, const Duration(hours: 1), 'Clave no válida');
     } else if (e.status == 404) {
       _cooldown(c, const Duration(minutes: 10), 'Modelo no encontrado');
     } else if (e.status == 400) {
       _cooldown(c, const Duration(minutes: 1), 'Petición rechazada');
+    } else if (e.status >= 500) {
+      _cooldown(c, const Duration(minutes: 1), 'En espera (servicio saturado)');
     } else {
       _cooldown(c, const Duration(seconds: 30), 'Error temporal');
     }
@@ -687,8 +761,12 @@ class AiChain {
     if (wantsScreen && ok.any((c) => c.id == 'gemini')) return 'gemini';
     final action = RegExp(r'\b(abre|cierra|pon|sube|baja|crea|borra|mueve|apaga|reinicia|bloquea|copia|lee|busca|cambia|activa|desactiva|recuerda|anota|inicia)\b').hasMatch(t);
     if (action) return null; // el orden del usuario manda
-    final timed = [for (final c in ok) if (_s(c.id).lat.isNotEmpty) c]..sort((a, b) => _s(a.id).avgMs.compareTo(_s(b.id).avgMs));
-    return timed.isEmpty ? null : timed.first.id;
+    // Charla normal: se reparte entre las IAs en la nube (la menos usada hoy primero) para que ninguna agote su cupo.
+    // Pollinations y la IA local se reservan para cuando las demás no puedan.
+    final cloud = [for (final c in ok) if (c.id != 'ollama' && c.id != 'pollinations') c];
+    if (cloud.isEmpty) return null;
+    cloud.sort((a, b) => _s(a.id).today.compareTo(_s(b.id).today));
+    return cloud.first.id;
   }
 
   /// Una ronda con una IA concreta, sin cambio automático (para comparar respuestas).
@@ -753,6 +831,7 @@ class AiChain {
       final p = await _make(c, key, model!);
       tried++;
       var emitted = false;
+      final said = StringBuffer();
       final t0 = DateTime.now();
       try {
         yield AiUsed(c.id, c.name);
@@ -765,6 +844,11 @@ class AiChain {
             if (s.lat.length > 20) s.lat.removeAt(0);
           }
           emitted = true;
+          if (e is AiText) {
+            said.write(e.text);
+            // Respuesta sin sentido: se borra lo escrito y contesta la siguiente IA.
+            if (garbled(said.toString())) throw AiError(0, '${c.name} dio una respuesta sin sentido');
+          }
           yield e;
         }
         await _count(c);

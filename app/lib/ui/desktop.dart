@@ -1,21 +1,30 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../actions/actions.dart' as act;
-import '../ai/chain.dart';
+import '../app_paths.dart' show safeMode;
+import '../net/host.dart' show hostHealth;
+import '../notify.dart';
+import '../prefs.dart';
+import 'annotate.dart';
 import 'app.dart';
 import 'chat.dart';
-import 'chatmenu.dart';
+import 'controls.dart';
+import 'day.dart';
+import 'guard.dart';
 import 'i18n.dart';
 import 'icons.dart';
 import 'kit.dart';
+import 'mini.dart';
 import 'onboarding.dart';
-import 'panel.dart';
-import 'tray.dart';
-import '../notify.dart';
+import 'palette.dart';
+import 'pc.dart';
+import 'rules_ui.dart';
 import 'settings.dart';
 import 'titlebar.dart';
+import 'tray.dart';
 
+/// Ventana de la PC: barra superior con Día, Controles, Reglas y Ajustes.
 class DesktopShell extends StatefulWidget {
   const DesktopShell(this.s, {super.key});
   final Session s;
@@ -23,26 +32,27 @@ class DesktopShell extends StatefulWidget {
   State<DesktopShell> createState() => _DesktopShellState();
 }
 
+const _tabs = ['Inicio', 'Controles', 'Reglas', 'Ajustes'];
+
 class _DesktopShellState extends State<DesktopShell> {
   Session get s => widget.s;
-  bool side = true, log = true, settings = false, panel = false;
-  int sec = 0;
+  int tab = 0;
+  String sec = 'General';
   ChatController? chat;
-  String q = '';
-  List<Map<String, dynamic>>? results;
   StreamSubscription<String>? _n;
-  Timer? _qt;
+  bool onboard = false, _paletteOpen = false;
 
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_keys);
     s.addListener(_rebuild);
+    Prefs.instance.addListener(_rebuild); // al cambiar de idioma se redibuja todo
     _n = s.notices.stream.listen((t) => mounted ? toast(context, t) : null);
+    s.pc;
     _checkOnboard();
     KTray.instance.hiddenOnce.addListener(_trayHint);
   }
-
-  bool onboard = false;
 
   /// Primer arranque: guía de bienvenida (se guarda en la PC que ya se vio).
   Future<void> _checkOnboard() async {
@@ -61,363 +71,323 @@ class _DesktopShellState extends State<DesktopShell> {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_keys);
+    KTray.instance.hiddenOnce.removeListener(_trayHint);
     s.removeListener(_rebuild);
+    Prefs.instance.removeListener(_rebuild);
     _n?.cancel();
-    _qt?.cancel();
     chat?.dispose();
     super.dispose();
   }
 
   void _rebuild() {
+    // El chat abierto se borró desde otro dispositivo: se cierra en vez de quedar vacío.
+    final c = chat;
+    if (c != null && !c.busy && s.listLoaded && !s.listLoading && !s.all.any((x) => x['id'] == c.id)) {
+      chat = null;
+      s.currentId = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) => c.dispose());
+    }
     if (mounted) setState(() {});
   }
 
   void _open(String? id) {
-    chat?.dispose();
-    chat = id == null ? null : (ChatController(s.client, id, onChanged: s.refresh)..load());
+    final old = chat;
+    chat = id == null ? null : (ChatController(s.client, id, onChanged: () {
+      s.refresh();
+      s.pc.refreshDay();
+    })..load());
     s.currentId = id;
-    setState(() {
-      settings = false;
-      panel = false;
-    });
+    setState(() => tab = 0);
+    // Se suelta cuando ya no se ve (la conversación se desvanece).
+    if (old != null) Future<void>.delayed(const Duration(milliseconds: 700), old.dispose);
+    if (id == null) s.pc.refreshDay();
   }
 
-  Future<void> _new() async {
+  /// Lo que se escribe en la cápsula: sigue la conversación abierta o empieza una nueva.
+  Future<void> _ask(String t) async {
+    if (chat != null && tab == 0) return chat!.send(t);
     final id = await s.newChat();
+    if (id == null) return;
+    _open(id);
+    final c = chat!;
+    await c.load();
+    c.send(t);
+  }
+
+  void _goto(int t, [String? section]) => setState(() {
+        tab = t;
+        if (section != null) sec = section;
+      });
+
+  Future<void> _new({bool incognito = false}) async {
+    final id = await s.newChat(incognito: incognito);
     if (id != null) _open(id);
   }
 
-  void _search(String v) {
-    q = v;
-    _qt?.cancel();
-    if (v.trim().length < 2) {
-      setState(() => results = null);
-      return;
+  /// Atajos de la ventana, funcionen donde esté el foco: Ctrl+K buscador, Ctrl+N conversación nueva, Esc vuelve al día.
+  bool _keys(KeyEvent e) {
+    if (e is! KeyDownEvent || !mounted || !(ModalRoute.of(context)?.isCurrent ?? true) || Guard.instance.locked) return false;
+    if (e.logicalKey == LogicalKeyboardKey.escape && tab == 0 && chat != null && !chat!.busy) {
+      _open(null);
+      return true;
     }
-    _qt = Timer(const Duration(milliseconds: 300), () async {
-      try {
-        final r = await s.client.chatSearch(v);
-        if (mounted && q == v) setState(() => results = r);
-      } catch (_) {}
-    });
+    if (!HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isAltPressed) return false;
+    if (e.logicalKey == LogicalKeyboardKey.keyK) {
+      _palette();
+      return true;
+    }
+    if (e.logicalKey == LogicalKeyboardKey.keyN) {
+      _new();
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> _palette() async {
+    if (_paletteOpen) return;
+    _paletteOpen = true;
+    final pc = s.pc;
+    Future<void> act(String name, [Map<String, Object?> args = const {}]) async {
+      final r = await pc.run(name, args);
+      if (mounted && r != null) toast(context, '${r['message']}');
+      await pc.refreshDay();
+    }
+
+    const st = 'Ajustes';
+    final focus = Cmd(pc.focusLeft > 0 ? 'Quitar la concentración' : 'Concentración, 25 minutos', KI.eye, () => act('focus_mode', {'minutes': pc.focusLeft > 0 ? 0 : 25}), sub: 'Modo', keys: 'foco estudiar');
+    final fresh = Cmd('Conversación nueva', KI.compose, _new, sub: 'Ctrl N', keys: 'chat');
+    final mini = Cmd('Modo mini', KI.frame, MiniMode.instance.enter, sub: 'Ventana pequeña', keys: 'flotante');
+    final shot = Cmd('Captura de pantalla para dibujar encima', KI.image, () => openAnnotate(context, s), keys: 'anotada');
+    final cmds = <Cmd>[
+      focus,
+      for (final r in pc.recipes) Cmd('${r['name']}', KI.checklist, () => runMode(context, s, '${r['name']}'), sub: 'Modo'),
+      for (final e in pc.next) Cmd('${e['title']}', e['kind'] == 'task' ? KI.check : KI.clock, () => _open(null), sub: e['ts'] == null ? 'Sin hora' : '${nextHour(e['ts'] as num?)}${nextSub({...e, 'sub': ''}).isEmpty ? ', hoy' : ', ${nextSub({...e, 'sub': ''}).toLowerCase()}'}'),
+      fresh,
+      Cmd('Conversación privada', KI.incognito, () => _new(incognito: true), sub: 'No se guarda', keys: 'incognito'),
+      mini,
+      shot,
+      Cmd('Bloquear la PC', KI.lock, () => act('lock_screen'), sub: 'Energía'),
+      for (final (a, t, i) in const [('sleep', 'Suspender la PC', KI.moon), ('restart', 'Reiniciar la PC', KI.refresh), ('shutdown', 'Apagar la PC', KI.power)])
+        Cmd(t, i, () => askPower(context, s, a), sub: 'Energía'),
+      Cmd('Pausar o seguir con la música', KI.playCircle, () => pc.media('play_pause'), sub: 'Música', keys: 'spotify cancion reproducir'),
+      Cmd('Siguiente canción', KI.music, () => pc.media('next'), sub: 'Música'),
+      Cmd('Silenciar', KI.volume, () => pc.setVol(0, send: true), sub: 'Sonido', keys: 'mute volumen'),
+      Cmd('Volumen al 50 %', KI.volume, () => pc.setVol(50, send: true), sub: 'Sonido'),
+      Cmd('Detener todo', KI.halt, () async => s.host?.panic(), keys: 'panico parar', sub: 'Al momento'),
+      Cmd('Ver conversaciones archivadas', KI.archive, _archived, sub: 'Conversaciones'),
+      if (Guard.instance.hasPin) Cmd('Bloquear Kairo', KI.lock, Guard.instance.lock),
+      for (final x in settingsIndex) Cmd(x.$1, KI.sliders, () => _goto(3, x.$2), sub: st, keys: x.$2),
+      for (final t in const ['Controles', 'Reglas']) Cmd(t, KI.sliders, () => _goto(_tabs.indexOf(t)), sub: 'Pantalla'),
+    ];
+    final ideas = ([...chatIdeas]..shuffle()).take(3);
+    await showPalette(context, cmds, _ask,
+        start: [focus, fresh, mini, shot, for (final i in ideas) Cmd(i.$1, i.$2, () => _ask(i.$1), sub: 'Prueba a pedirlo')],
+        more: (q) async {
+          try {
+            final r = await s.client.chatSearch(q);
+            return [for (final x in r.take(5)) Cmd('${x['title']}', KI.chat, () => _open('${x['chatId']}'), sub: hhmm((s.all.where((c) => c['id'] == x['chatId']).firstOrNull?['updated']) as int?))];
+          } catch (_) {
+            return const [];
+          }
+        });
+    _paletteOpen = false;
+  }
+
+  Future<void> _archived() async {
+    final l = s.all.where((c) => c['archived'] == true).toList();
+    if (l.isEmpty) return toast(context, 'No hay conversaciones archivadas');
+    _paletteOpen = false;
+    await showPalette(context, [for (final c in l) Cmd('${c['title']}', KI.archive, () => _open('${c['id']}'), sub: hhmm(c['updated'] as int?))], _ask);
   }
 
   @override
   Widget build(BuildContext context) {
-    final k = K.of(context);
     if (onboard) {
       return Scaffold(
-        body: Column(children: [
-          const KTitleBar(),
-          Expanded(
-            child: Onboarding(s,
-                onDone: () => setState(() => onboard = false),
-                onOpenAis: () => setState(() {
-                      onboard = false;
-                      settings = true;
-                      sec = 2;
-                    })),
-          ),
-        ]),
+        body: Onboarding(s,
+            onDone: () => setState(() => onboard = false),
+            onOpenAis: () => setState(() {
+                  onboard = false;
+                  tab = 3;
+                  sec = 'IAs';
+                })),
       );
     }
-    return Shortcuts(
-      shortcuts: const {SingleActivator(LogicalKeyboardKey.keyN, control: true): _NewIntent()},
-      child: Actions(
-        actions: {_NewIntent: CallbackAction<_NewIntent>(onInvoke: (_) => _new())},
-        child: Scaffold(
-          body: Column(children: [
-            const KTitleBar(),
-            Expanded(child: Row(children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOutCubic,
-              width: side ? 268 : 0,
-              child: ClipRect(child: OverflowBox(alignment: Alignment.centerLeft, minWidth: 268, maxWidth: 268, child: _sidebar(k))),
-            ),
-            Expanded(child: settings ? _settings(k) : _center(k)),
-            if (!settings)
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOutCubic,
-                width: log ? 300 : 0,
-                child: ClipRect(child: OverflowBox(alignment: Alignment.centerLeft, minWidth: 300, maxWidth: 300, child: LogPanel(s))),
+    final page = switch (tab) {
+      0 => DayPage(s, chat: chat, onOpen: _open, onAsk: _ask, onControls: () => _goto(1), onCity: () => _goto(3, 'Cómo te habla')),
+      1 => ControlsPage(s),
+      2 => RulesPage(s),
+      _ => SettingsScreen(s, section: sec, onSection: (v) => setState(() => sec = v), onIncognito: () => _new(incognito: true), onGuide: () => setState(() => onboard = true)),
+    };
+    return Scaffold(
+      body: Stack(children: [
+        Positioned.fill(
+          child: AnimatedSwitcher(
+            duration: motionOn ? const Duration(milliseconds: 240) : Duration.zero,
+            layoutBuilder: (cur, prev) => Stack(fit: StackFit.expand, children: [...prev, if (cur != null) cur]),
+            child: KeyedSubtree(key: ValueKey(tab), child: page),
+          ),
+        ),
+        Positioned(left: 0, right: 0, top: 0, height: 60, child: _bar(context)),
+        if (safeMode)
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 62,
+            child: Center(
+              child: Glass(
+                kind: GlassKind.bar,
+                radius: 18,
+                pad: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                child: KText('Modo seguro: Kairo falló al arrancar varias veces y se abrió sin música, reglas ni vigilancia. Al reiniciar volverá a la normalidad.', style: ts(13, c: K.of(context).fg)),
               ),
-          ])),
-          ]),
-        ),
-      ),
-    );
-  }
-
-  Widget _sidebar(K k) {
-    final list = results;
-    return Container(
-      decoration: BoxDecoration(color: k.s1, border: Border(right: BorderSide(color: k.line))),
-      padding: const EdgeInsets.fromLTRB(12, 14, 12, 12),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(children: [
-          const KLogo(26, tile: true),
-          const SizedBox(width: 10),
-          KText('kairo', style: display(context, 19)),
-          KText('_', style: display(context, 19, col: k.accent)),
-          const Spacer(),
-          IconB(KI.incognito, tip: 'Chat incógnito (no se guarda ni se recuerda)', onTap: () async {
-            final id = await s.newChat(incognito: true);
-            if (id != null) _open(id);
-          }),
-          IconB(KI.compose, tip: 'Chat nuevo (Ctrl+N)', onTap: _new),
-        ]),
-        const SizedBox(height: 14),
-        TextField(
-          onChanged: _search,
-          style: body(context, 13),
-          decoration: InputDecoration(
-            hintText: tr('Buscar en los chats'),
-            prefixIcon: KIcon(KI.search, size: 17, color: k.mute),
-            prefixIconConstraints: const BoxConstraints(minWidth: 36),
-            contentPadding: const EdgeInsets.symmetric(vertical: 10),
+            ),
           ),
-        ),
-        const SizedBox(height: 14),
-        Padding(
-          padding: const EdgeInsets.only(left: 6, bottom: 4),
-          child: Row(children: [
-            Expanded(child: Text(list != null ? '// RESULTADOS' : (s.showArchived ? '// ARCHIVADOS' : '// RECIENTES'), style: label(context))),
-            if (list == null && (s.archivedCount > 0 || s.showArchived))
-              IconB(s.showArchived ? KI.arrowBack : KI.archive,
-                  tip: s.showArchived ? 'Volver a recientes' : 'Ver archivados (${s.archivedCount})',
-                  size: 26,
-                  active: s.showArchived,
-                  onTap: () => setState(() => s.showArchived = !s.showArchived)),
-          ]),
-        ),
-        Expanded(
-          child: list != null
-              ? (list.isEmpty
-                  ? const Empty(KI.searchOff, 'Sin coincidencias')
-                  : ListView(children: [
-                      for (final r in list)
-                        _ChatTile(
-                          title: '${r['title']}',
-                          sub: '${r['snippet']}',
-                          selected: s.currentId == r['chatId'],
-                          onTap: () => _open('${r['chatId']}'),
-                        ),
-                    ]))
-              : !s.online
-                  ? const Empty(KI.cloudOff, 'Conectando con el anfitrión…')
-                  : s.chats.isEmpty
-                      ? const Empty(KI.chat, 'Aún no hay chats', sub: 'Empieza uno con Ctrl+N')
-                      : ListView(children: [
-                          for (final c in s.chats)
-                            _ChatTile(
-                              title: '${c['title']}',
-                              sub: hhmm(c['updated'] as int?),
-                              selected: s.currentId == c['id'] && !settings,
-                              onTap: () => _open('${c['id']}'),
-                              pinned: c['pinned'] == true,
-                              incognito: c['incognito'] == true,
-                              onMenu: (pos) => showChatMenu(context, s, c, at: pos, onDeleted: () {
-                                if (chat?.id == c['id']) _open(null);
-                              }),
-                            ),
-                        ]),
-        ),
-        const SizedBox(height: 8),
-        _HostCard(s, onSettings: () => setState(() => settings = true)),
-        const SizedBox(height: 10),
-        const Center(child: Signature(size: 10)),
       ]),
     );
   }
 
-  Widget _topBar(K k) {
-    final h = s.host!;
-    return Container(
-      height: 54,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: k.line))),
+  Widget _bar(BuildContext context) {
+    final k = K.of(context);
+    return KTitleBar(
       child: Row(children: [
-        IconB(KI.sidebar, tip: side ? 'Ocultar barra lateral' : 'Mostrar barra lateral', onTap: () => setState(() => side = !side)),
-        const SizedBox(width: 8),
+        SizedBox(
+          width: 360,
+          child: tab == 3
+              ? null
+              : Padding(
+                  padding: const EdgeInsets.only(left: 24),
+                  child: Row(children: [const KLogo(24), const SizedBox(width: 9), Text(tr('Kairo'), style: ts(15, w: FontWeight.w600, c: k.fg))]),
+                ),
+        ),
         Expanded(
-          child: Text(panel ? 'Panel de control' : chat == null ? '' : (chat!.title.isEmpty ? 'Chat' : chat!.title),
-              overflow: TextOverflow.ellipsis, style: display(context, 16, w: FontWeight.w500)),
-        ),
-        ValueListenableBuilder<Map<String, ProviderState>>(
-          valueListenable: h.chain.states,
-          builder: (_, st, __) {
-            final ok = h.chain.cfgs.value.where((c) => c.enabled && (st[c.id]?.status ?? '') == 'Disponible').toList();
-            return Pill(ok.isEmpty ? 'Sin IA lista' : ok.first.name,
-                color: ok.isEmpty ? k.amber : k.green,
-                icon: KI.sparkle,
-                tip: ok.isEmpty ? 'Configura una IA en Ajustes > IAs y límites' : 'IA principal disponible (${ok.length} en la cadena)',
-                onTap: () => setState(() {
-                      settings = true;
-                      sec = 2;
-                    }));
-          },
-        ),
-        const SizedBox(width: 8),
-        ValueListenableBuilder<bool>(
-          valueListenable: act.Actions.screenEnabled,
-          builder: (_, on, __) => Pill(on ? 'Pantalla: activa' : 'Pantalla: apagada',
-              color: on ? k.accent : k.mute,
-              tip: on ? 'La IA puede leer y controlar ventanas. Pulsa para desactivar.' : 'Pulsa para permitir el control de pantalla',
-              onTap: () => h.setScreen(!on)),
-        ),
-        const SizedBox(width: 8),
-        IconB(KI.gauge, tip: panel ? 'Volver al chat' : 'Panel de control', active: panel, onTap: () => setState(() => panel = !panel)),
-        IconB(KI.halt, tip: 'Detener todo ahora', color: k.accent, onTap: () async {
-          await h.panic();
-          if (mounted) toast(context, 'Todo detenido: control de pantalla apagado y acciones canceladas');
-        }),
-        IconB(KI.log, tip: log ? 'Ocultar registro' : 'Mostrar registro', active: log, onTap: () => setState(() => log = !log)),
-      ]),
-    );
-  }
-
-  Widget _center(K k) => Column(children: [
-        _topBar(k),
-        Expanded(
-          child: panel
-              ? ControlPanel(s)
-              : chat == null
-              ? _Landing(onNew: _new, online: s.online)
-              : ChatView(chat!, key: ValueKey(chat!.id), enabled: s.online),
-        ),
-      ]);
-
-  Widget _settings(K k) => SettingsScreen(s, initial: sec, onBack: () => setState(() => settings = false), onSection: (i) => sec = i);
-}
-
-class _NewIntent extends Intent {
-  const _NewIntent();
-}
-
-class _Landing extends StatelessWidget {
-  const _Landing({required this.onNew, required this.online});
-  final VoidCallback onNew;
-  final bool online;
-  @override
-  Widget build(BuildContext context) {
-    final k = K.of(context);
-    return Center(
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        const KLogo(64, tile: true),
-        const SizedBox(height: 22),
-        Text.rich(TextSpan(children: [const TextSpan(text: 'kairo'), TextSpan(text: '_', style: TextStyle(color: k.accent))]), style: display(context, 40)),
-        const SizedBox(height: 8),
-        KText('Tu PC, a una orden de distancia.', style: dim(context, 15)),
-        const SizedBox(height: 22),
-        Btn('Chat nuevo', icon: KI.add, kind: BtnKind.primary, onTap: online ? onNew : null),
-        const SizedBox(height: 10),
-        KText('Ctrl + N', style: mono(context, 11, col: k.mute)),
-      ]),
-    );
-  }
-}
-
-class _ChatTile extends StatefulWidget {
-  const _ChatTile({required this.title, required this.sub, required this.selected, required this.onTap, this.onMenu, this.pinned = false, this.incognito = false});
-  final String title, sub;
-  final bool selected;
-  final VoidCallback onTap;
-  final void Function(Offset)? onMenu;
-  final bool pinned, incognito;
-  @override
-  State<_ChatTile> createState() => _ChatTileState();
-}
-
-class _ChatTileState extends State<_ChatTile> {
-  bool hover = false;
-  @override
-  Widget build(BuildContext context) {
-    final k = K.of(context);
-    return MouseRegion(
-      onEnter: (_) => setState(() => hover = true),
-      onExit: (_) => setState(() => hover = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        onSecondaryTapDown: widget.onMenu == null ? null : (d) => widget.onMenu!(d.globalPosition),
-        behavior: HitTestBehavior.opaque,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          margin: const EdgeInsets.only(bottom: 2),
-          padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
-          decoration: BoxDecoration(
-            color: widget.selected ? k.s2 : (hover ? k.s2.withValues(alpha: .5) : Colors.transparent),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: widget.selected ? k.line2 : Colors.transparent),
+          child: Center(
+            child: Seg<int>([for (final (i, t) in _tabs.indexed) (i, t)], tab, (i) {
+              // Pulsar «Día» estando en una conversación vuelve al día.
+              if (i == 0 && tab == 0 && chat != null && !chat!.busy) return _open(null);
+              _goto(i);
+            }, tabs: true),
           ),
+        ),
+        SizedBox(
+          width: 360,
+          child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+            IconB(KI.search, tip: 'Buscar (Ctrl K)', fill: true, onTap: _palette),
+            const SizedBox(width: 8),
+            ValueListenableBuilder<Map<String, Object?>>(
+              valueListenable: hostHealth,
+              builder: (_, h, __) {
+                final n = ((h['phones'] as List?) ?? const []).length;
+                return IconB(KI.phone,
+                    tip: n == 0 ? 'Ningún móvil conectado' : n == 1 ? 'Móvil conectado' : '$n móviles conectados', fill: true, color: n > 0 ? k.accent : null, onTap: () => _goto(3, 'Seguridad'));
+              },
+            ),
+            SizedBox(width: Platform.isWindows ? 16 : 24),
+            if (Platform.isWindows) const KCaption(),
+          ]),
+        ),
+      ]),
+    );
+  }
+}
+
+/// Ejecuta un modo (receta) y avisa del resultado.
+Future<void> runMode(BuildContext context, Session s, String name) async {
+  try {
+    final x = await s.client.q('recipe_run', {'name': name});
+    if (context.mounted) toast(context, '${x['text']}');
+    await s.refresh();
+    await s.pc.refreshDay();
+  } catch (_) {
+    if (context.mounted) toast(context, 'No se pudo poner el modo');
+  }
+}
+
+/// Pregunta antes de suspender, reiniciar o apagar.
+Future<void> askPower(BuildContext context, Session s, String a) async {
+  final (t, d, ok) = powerWords(a);
+  if (!await confirmDialog(context, t, d, ok: ok)) return;
+  final m = await s.pc.power(a);
+  if (!context.mounted) return;
+  if (a == 'sleep') return toast(context, m);
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+    content: Text(m),
+    duration: const Duration(seconds: 28),
+    action: SnackBarAction(label: tr('Cancelar'), onPressed: () async {
+      final r = await s.pc.run('cancel_shutdown');
+      if (context.mounted && r != null) toast(context, '${r['message']}');
+    }),
+  ));
+}
+
+/// Detalle del comprobador: Tailscale, móviles vinculados y móviles de la red Tailscale.
+class HealthDialog extends StatelessWidget {
+  const HealthDialog(this.h, {super.key});
+  final Map<String, Object?> h;
+  @override
+  Widget build(BuildContext context) {
+    final k = K.of(context);
+    Widget row(KIconData i, bool ok, String a, String b) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 11),
           child: Row(children: [
-            if (widget.selected) ...[Container(width: 3, height: 26, decoration: BoxDecoration(color: k.accent, borderRadius: BorderRadius.circular(2))), const SizedBox(width: 8)],
+            KTile(i, size: 32, iconSize: 18, radius: 9),
+            const SizedBox(width: 14),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: body(context, 13.5, w: FontWeight.w600)),
-                const SizedBox(height: 1),
-                Text(widget.sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: mono(context, 10.5, col: k.mute)),
+                Text(a, style: ts(14.5, w: FontWeight.w500, c: k.fg)),
+                if (b.isNotEmpty) Text(b, style: ts(13, c: k.mute)),
               ]),
             ),
-            if (widget.onMenu != null && hover)
-              Builder(
-                builder: (bc) => IconB(KI.more, tip: 'Opciones', size: 28, onTap: () {
-                  final box = bc.findRenderObject() as RenderBox;
-                  widget.onMenu!(box.localToGlobal(Offset(0, box.size.height)));
-                }),
-              )
-            else if (widget.pinned)
-              Padding(padding: const EdgeInsets.only(right: 6), child: KIcon(KI.pin, size: 14, color: K.of(context).mute))
-            else if (widget.incognito)
-              Padding(padding: const EdgeInsets.only(right: 6), child: KIcon(KI.incognito, size: 14, color: K.of(context).mute)),
+            const SizedBox(width: 12),
+            KIcon(ok ? KI.check : KI.minus, size: 18, color: ok ? k.accent : k.mute),
+          ]),
+        );
+    String name(Object? n) => '$n' == 'Android' ? 'Tu móvil' : '$n';
+    final paired = ((h['paired'] as List?) ?? const []).cast<Map>();
+    final net = ((h['tsPhones'] as List?) ?? const []).cast<Map>();
+    final ok = h['ts'] == 'ok';
+    return KDialog(
+      icon: KI.network,
+      title: const KText('Estado de la conexión'),
+      content: SizedBox(
+        width: 460,
+        child: SingleChildScrollView(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            KList(title: 'Esta PC', [
+              row(KI.network, ok, ok ? 'Tailscale funciona' : '${h['tsText'] ?? 'Comprobando'}', '${h['ip'] ?? ''}'),
+              row(KI.desktop, h['bound'] == true, 'Kairo', h['bound'] == true ? 'Acepta a tus móviles' : 'Solo escucha en esta PC'),
+            ]),
+            const SizedBox(height: 18),
+            KList(title: 'Móviles vinculados', [
+              if (paired.isEmpty) const SettingRow('Ninguno todavía', sub: 'Vincula uno en Ajustes, Seguridad'),
+              for (final p in paired)
+                row(KI.phone, p['connected'] == true, name(p['name']), '${p['connected'] == true ? 'Conectado' : 'Última vez ${p['seen']}'}${p['battery'] == null ? '' : ', batería ${p['battery']}'}'),
+            ]),
+            const SizedBox(height: 18),
+            KList(title: 'En tu red de Tailscale', [
+              if (net.isEmpty) SettingRow('Ningún móvil', sub: ok ? 'Instala Tailscale en el móvil con la misma cuenta' : 'Hace falta Tailscale'),
+              for (final p in net) row(KI.phone, p['online'] == true, '${p['name']}', '${p['seen']}'),
+            ]),
+            if (net.isNotEmpty && net.every((p) => p['online'] != true))
+              Padding(padding: const EdgeInsets.fromLTRB(14, 10, 14, 0), child: KText('Abre Tailscale en el móvil y pulsa Connect. Quítale también el ahorro de batería.', style: ts(13, c: k.mute))),
           ]),
         ),
       ),
+      actions: [
+        if (((h['phones'] as List?) ?? const []).isNotEmpty)
+          Btn('Hacer sonar el móvil', icon: KI.bell, onTap: () async {
+            try {
+              final r = await MiniMode.instance.session!.client.q('find_phone');
+              if (context.mounted) toast(context, r['rang'] == 1 ? 'Tu móvil está sonando' : 'Suenan ${r['rang']} móviles');
+            } catch (_) {}
+          }),
+      ],
     );
   }
 }
 
-class _HostCard extends StatelessWidget {
-  const _HostCard(this.s, {required this.onSettings});
-  final Session s;
-  final VoidCallback onSettings;
-  @override
-  Widget build(BuildContext context) {
-    final k = K.of(context);
-    final h = s.host!;
-    return Panel(
-      pad: const EdgeInsets.fromLTRB(12, 10, 6, 10),
-      color: k.bg,
-      radius: 12,
-      child: Row(children: [
-        ValueListenableBuilder<String>(
-          valueListenable: h.bindInfo,
-          builder: (_, b, __) => Dot(b.contains('Tailscale)') ? k.green : (b == 'error' || b == 'detenido' ? k.accent : k.amber)),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            KText('Esta PC · anfitrión', style: body(context, 12.5, w: FontWeight.w600)),
-            ValueListenableBuilder<int>(
-              valueListenable: h.clients,
-              builder: (_, n, __) => ValueListenableBuilder<String>(
-                valueListenable: h.bindInfo,
-                builder: (_, b, __) => Text(
-                  b.contains('solo local') ? 'Tailscale no detectado' : '${n > 0 ? n - 1 : 0} móvil(es) en línea',
-                  style: mono(context, 10.5, col: k.mute),
-                ),
-              ),
-            ),
-          ]),
-        ),
-        IconB(KI.sliders, tip: 'Ajustes', onTap: onSettings),
-      ]),
-    );
-  }
-}
-
-/// Panel derecho: registro de acciones (persistente) y registro técnico.
+/// Registro de lo que hace Kairo: cada acción (con «Repetir») y los mensajes internos.
 class LogPanel extends StatefulWidget {
   const LogPanel(this.s, {super.key});
   final Session s;
@@ -431,97 +401,70 @@ class _LogPanelState extends State<LogPanel> {
   Widget build(BuildContext context) {
     final k = K.of(context);
     final h = widget.s.host!;
-    return Container(
-      decoration: BoxDecoration(color: k.s1, border: Border(left: BorderSide(color: k.line))),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Container(
-          height: 54,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          decoration: BoxDecoration(border: Border(bottom: BorderSide(color: k.line))),
-          child: Row(children: [
-            KText('Registro', style: display(context, 15, w: FontWeight.w600)),
-            const Spacer(),
-            _Seg(const ['Acciones', 'Sistema'], tab, (i) => setState(() => tab = i)),
-          ]),
-        ),
-        Expanded(
-          child: tab == 0
-              ? ValueListenableBuilder<List<Map<String, Object?>>>(
-                  valueListenable: h.actionLog.recent,
-                  builder: (_, l, __) => l.isEmpty
-                      ? const Empty(KI.log, 'Sin acciones todavía', sub: 'Todo lo que Kairo haga en la PC aparecerá aquí')
-                      : ListView(padding: const EdgeInsets.all(10), children: [for (final e in l.reversed.take(80)) _entry(context, k, e)]),
-                )
-              : ValueListenableBuilder<List<String>>(
-                  valueListenable: h.logs,
-                  builder: (_, l, __) => ListView(
-                    padding: const EdgeInsets.all(12),
-                    reverse: true,
-                    children: [for (final x in l.reversed) Padding(padding: const EdgeInsets.only(bottom: 4), child: Text(x, style: mono(context, 10.5)))],
+    return KDialog(
+      icon: KI.log,
+      title: const KText('Lo que ha hecho Kairo'),
+      content: SizedBox(
+        width: 600,
+        height: 520,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Seg<int>(const [(0, 'Acciones'), (1, 'Sistema')], tab, (i) => setState(() => tab = i)),
+          const SizedBox(height: 10),
+          Expanded(
+            child: tab == 0
+                ? ValueListenableBuilder<List<Map<String, Object?>>>(
+                    valueListenable: h.actionLog.recent,
+                    builder: (_, l, __) => l.isEmpty
+                        ? const Empty(KI.log, 'Todavía nada', sub: 'Aquí sale todo lo que Kairo haga en la PC')
+                        : ListView(children: [for (final e in l.reversed.take(80)) _entry(context, k, e)]),
+                  )
+                : ValueListenableBuilder<List<String>>(
+                    valueListenable: h.logs,
+                    builder: (_, l, __) => ListView(reverse: true, children: [for (final x in l.reversed) Padding(padding: const EdgeInsets.only(bottom: 4), child: Text(x, style: code(context, 12, col: k.ink2)))]),
                   ),
-                ),
-        ),
-      ]),
+          ),
+        ]),
+      ),
     );
   }
 
   Widget _entry(BuildContext context, K k, Map<String, Object?> e) {
-    final ok = e['ok'] == true;
-    final dec = '${e['decision']}';
-    final col = dec == 'blocked' || dec == 'limit' ? k.accent : (dec == 'rejected' || dec == 'timeout' || dec == 'cancelled') ? k.amber : (ok ? k.green : k.accent);
-    final lvl = switch ('${e['level']}') { 'confirm' => 'CONFIRMAR', 'blocked' => 'BLOQUEADA', _ => 'LIBRE' };
+    final ok = e['ok'] == true, dec = '${e['decision']}';
+    final no = const {'rejected', 'timeout', 'cancelled'}.contains(dec), bad = dec == 'blocked' || dec == 'limit' || (!ok && !no);
+    final how = switch (dec) {
+      'approved' => 'Diste permiso',
+      'rejected' => 'Dijiste que no',
+      'timeout' => 'Nadie respondió',
+      'cancelled' => 'Se canceló',
+      'blocked' => 'Bloqueada',
+      'limit' => 'Demasiadas seguidas',
+      _ => 'Sin preguntar',
+    };
     return Container(
-      margin: const EdgeInsets.only(bottom: 6),
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-      decoration: BoxDecoration(color: k.bg, borderRadius: BorderRadius.circular(10), border: Border.all(color: k.line)),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Dot(col, size: 6),
-          const SizedBox(width: 7),
-          Expanded(child: KText('${e['action']}', style: mono(context, 11.5, col: k.fg, w: FontWeight.w600))),
-          Text(hhmm(e['ts'] as int?), style: mono(context, 10, col: k.mute)),
-        ]),
-        const SizedBox(height: 4),
-        KText('${e['message']}', maxLines: 3, overflow: TextOverflow.ellipsis, style: dim(context, 12)),
-        const SizedBox(height: 4),
-        KText('$lvl · ${_dec(dec)}${'${e['device']}'.isEmpty ? '' : ' · ${e['device']}'}', style: mono(context, 9.5, col: k.mute)),
-      ]),
-    );
-  }
-
-  String _dec(String d) => switch (d) {
-        'approved' => 'aprobada',
-        'rejected' => 'rechazada',
-        'timeout' => 'sin respuesta',
-        'cancelled' => 'cancelada',
-        'blocked' => 'bloqueada',
-        'limit' => 'límite',
-        _ => 'automática',
-      };
-}
-
-class _Seg extends StatelessWidget {
-  const _Seg(this.items, this.sel, this.on);
-  final List<String> items;
-  final int sel;
-  final ValueChanged<int> on;
-  @override
-  Widget build(BuildContext context) {
-    final k = K.of(context);
-    return Container(
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(color: k.bg, borderRadius: BorderRadius.circular(9), border: Border.all(color: k.line)),
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
-        for (var i = 0; i < items.length; i++)
-          GestureDetector(
-            onTap: () => on(i),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 120),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(color: sel == i ? k.s2 : Colors.transparent, borderRadius: BorderRadius.circular(6)),
-              child: Text(items[i], style: ts(11.5, w: FontWeight.w600, c: sel == i ? k.fg : k.mute)),
-            ),
-          ),
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: k.line))),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(padding: const EdgeInsets.only(top: 2), child: KIcon(bad ? KI.close : (no ? KI.block : KI.check), size: 17, color: bad ? k.bad : (no ? k.amber : k.accent))),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('${e['message']}', maxLines: 3, overflow: TextOverflow.ellipsis, style: ts(14.5, c: k.fg)),
+            Text('$how${'${e['device']}'.isEmpty ? '' : ', desde ${e['device']}'}', style: ts(13, c: k.mute)),
+          ]),
+        ),
+        const SizedBox(width: 12),
+        // Repetir: solo acciones que se ejecutaron bien y guardaron sus parámetros.
+        if (e['raw'] is Map && ok)
+          IconB(KI.refresh, tip: 'Repetir', size: 26, iconSize: 16, color: k.mute, onTap: () async {
+            try {
+              final r = await widget.s.client.q('log_repeat', {'ts': e['ts']});
+              if (context.mounted) toast(context, '${r['message']}');
+            } catch (_) {
+              if (context.mounted) toast(context, 'No se puede repetir esta acción');
+            }
+          }),
+        const SizedBox(width: 8),
+        Text(hhmm(e['ts'] as int?), style: ts(13, c: k.mute)),
       ]),
     );
   }

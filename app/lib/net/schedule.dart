@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import '../app_paths.dart';
 
 /// Tareas programadas del anfitrión. Archivo: %APPDATA%\Kairo\schedule.json
 /// Cada tarea: id, text, time (HH:mm), repeat (daily | weekdays | once), enabled, last (día de la última ejecución).
@@ -13,7 +14,7 @@ class ScheduleStore {
   String _day(DateTime d) => '${d.year}-${_two(d.month)}-${_two(d.day)}';
 
   Future<void> load() async {
-    final dir = Platform.environment['APPDATA'] ?? Directory.systemTemp.path;
+    final dir = appDataBase;
     _f = File('$dir${Platform.pathSeparator}Kairo${Platform.pathSeparator}schedule.json');
     try {
       if (await _f.exists()) {

@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'bridge.dart';
+import 'guard.dart';
 import 'pairing.dart';
 import 'protocol.dart';
 
@@ -25,6 +26,10 @@ class ClientConn {
   final wakeStatus = ValueNotifier<String>('');
   final _noticeC = StreamController<String>.broadcast();
   Stream<String> get notices => _noticeC.stream; // avisos del PC (presupuesto, tareas programadas)
+  final _ringC = StreamController<void>.broadcast();
+  final _chatsC = StreamController<void>.broadcast();
+  Stream<void> get chatChanges => _chatsC.stream; // otro dispositivo creó, borró o cambió un chat
+  Stream<void> get rings => _ringC.stream; // «busca mi móvil» desde la PC
   final macInfo = ValueNotifier<String>(''); // MAC de la PC guardada ('' = no la tiene)
   String? _mac;
   Timer? _wakeTimer;
@@ -174,6 +179,8 @@ class ClientConn {
         paired.value = true;
         _log('Vinculado');
       }
+      final g = ack.payload['guard'];
+      if (g is Map && g.isNotEmpty) unawaited(GuardClient.save(Map<String, dynamic>.from(g)));
       final mac = ack.payload['mac'];
       if (mac is String && mac.isNotEmpty && mac != _mac) {
         _mac = mac;
@@ -209,6 +216,14 @@ class ClientConn {
   void _onData(Object? raw) {
     final m = Envelope.decode(raw);
     if (m == null) return;
+    if (m.type == 'chats_changed') {
+      _chatsC.add(null);
+      return;
+    }
+    if (m.type == 'ring') {
+      _ringC.add(null);
+      return;
+    }
     if (m.type == 'notice') {
       _noticeC.add('${m.payload['text']}');
       return;

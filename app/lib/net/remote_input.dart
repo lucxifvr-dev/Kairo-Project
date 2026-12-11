@@ -26,7 +26,7 @@ class RemoteInput {
   static const keys = {
     'enter': 0x0D, 'escape': 0x1B, 'backspace': 0x08, 'tab': 0x09, 'space': 0x20, 'delete': 0x2E,
     'left': 0x25, 'up': 0x26, 'right': 0x27, 'down': 0x28, 'home': 0x24, 'end': 0x23, 'pageup': 0x21, 'pagedown': 0x22,
-    'volup': 0xAF, 'voldown': 0xAE, 'mute': 0xAD, 'playpause': 0xB3, 'next': 0xB0, 'prev': 0xB1,
+    'f5': 0x74, 'b': 0x42, 'volup': 0xAF, 'voldown': 0xAE, 'mute': 0xAD, 'playpause': 0xB3, 'next': 0xB0, 'prev': 0xB1,
   };
 
   void _touch() => active.value = DateTime.now();

@@ -1,9 +1,10 @@
 import 'dart:io';
+import 'app_paths.dart';
 
 /// Registro de errores no controlados: %APPDATA%\Kairo\errors.log (máx. 512 KB).
 /// Se ocultan claves, tokens y cadenas largas que parezcan secretos.
 class ErrorLog {
-  static String get _path => '${Platform.environment['APPDATA'] ?? Directory.systemTemp.path}${Platform.pathSeparator}Kairo${Platform.pathSeparator}errors.log';
+  static String get _path => '${appDataBase}${Platform.pathSeparator}Kairo${Platform.pathSeparator}errors.log';
 
   static String _clean(String s) => s
       .replaceAllMapped(RegExp(r'(key|token|secret|authorization)=[^&\s]+', caseSensitive: false), (m) => '${m[1]}=***')

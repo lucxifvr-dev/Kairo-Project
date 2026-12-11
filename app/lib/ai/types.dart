@@ -18,7 +18,9 @@ class AiError implements Exception {
         400 => 'Petición o clave no válida: $message',
         401 || 403 => 'Clave sin permiso o no válida: $message',
         404 => 'Modelo no encontrado: $message',
-        429 => 'Cuota o límite alcanzado (espera o cambia de modelo): $message',
+        413 => 'El mensaje no cabe en el límite de esta IA: $message',
+        402 || 429 => 'Cuota o límite alcanzado (espera o cambia de modelo): $message',
+        503 || 529 => 'Sus servidores están saturados ahora mismo. No es tu clave: suele pasar en unos minutos y mientras responde otra IA.',
         >= 500 => 'El servicio de la IA falló ($status): $message',
         _ => 'Error $status: $message',
       };
@@ -32,8 +34,34 @@ class AiError implements Exception {
       final j = jsonDecode(body);
       m = (j['error'] is Map ? j['error']['message'] : j['error'] ?? j['message'] ?? body).toString();
     } catch (_) {}
-    return AiError(status, m.length > 300 ? m.substring(0, 300) : m, ra);
+    return AiError(status, m.length > 300 ? m.substring(0, 300) : m, ra ?? retryIn(body));
   }
+
+  /// Espera que pide el proveedor dentro del texto del error («try again in 26.6s», "retryDelay": "31s", «Retry after 37s»).
+  static Duration? retryIn(String body) {
+    final ms = RegExp(r'try again in (?:(\d+)m)?([\d.]+)(ms|s)', caseSensitive: false).firstMatch(body);
+    if (ms != null) {
+      final v = double.tryParse(ms[2]!) ?? 1;
+      final sec = ms[3] == 'ms' ? 1 : v.ceil();
+      return Duration(minutes: int.tryParse(ms[1] ?? '') ?? 0, seconds: sec + 1);
+    }
+    final s = RegExp(r'(?:retryDelay"\s*:\s*"|retry (?:after|in) )([\d.]+)\s*s', caseSensitive: false).firstMatch(body);
+    final v = double.tryParse(s?[1] ?? '');
+    return v == null ? null : Duration(seconds: v.ceil() + 1);
+  }
+}
+
+/// ¿La IA se ha descontrolado? Detecta una respuesta que acaba en una ristra de puntos («Listo! El … … … …») o en el
+/// mismo trocito repetido sin parar. Mira solo el final, así se corta a los pocos segundos.
+bool garbled(String text) {
+  final tail = text.length > 400 ? text.substring(text.length - 400) : text;
+  final t = tail.replaceAll(RegExp(r'\s+'), '');
+  if (t.length < 30) return false;
+  final end = t.substring(t.length > 60 ? t.length - 60 : 0);
+  final dots = RegExp('[.…]').allMatches(end).length;
+  if (dots >= 24 && dots / end.length > .6) return true;
+  final rep = RegExp(r'(\S{2,12}?)\1{14,}$').firstMatch(t);
+  return rep != null && RegExp(r'\p{L}', unicode: true).hasMatch(rep[1]!);
 }
 
 class NCall {

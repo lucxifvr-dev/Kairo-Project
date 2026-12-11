@@ -1,9 +1,11 @@
+import 'dart:io';
+import 'package:desktop_drop/desktop_drop.dart';
 import 'dart:async';
-import 'dart:math' as math;
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:file_picker/file_picker.dart';
 import '../net/client.dart';
 import '../notify.dart';
 import 'i18n.dart';
@@ -13,6 +15,7 @@ import '../prefs.dart';
 import 'kit.dart';
 import 'sfx.dart';
 import 'voice.dart';
+import 'winshape.dart' show windowsDictation;
 
 /// Estado de un chat conectado al anfitrión (mismo código en la PC y el móvil).
 class ChatController extends ChangeNotifier {
@@ -138,6 +141,10 @@ class ChatController extends ChangeNotifier {
         busy = false;
         Sfx.play('done');
         Notifier.instance.show('Kairo terminó', fin.isNotEmpty ? fin : 'Tarea terminada');
+        // Respuestas por voz en la PC (Ajustes › General). Sin el formato Markdown.
+        if (Prefs.instance.speakReplies && fin.trim().isNotEmpty && (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
+          unawaited(Voice.instance.say(fin.replaceAll(RegExp(r'[*_`#>|]'), '')));
+        }
         onChanged?.call();
       case 'chat_error':
         confirm = help = null;
@@ -178,35 +185,35 @@ class ChatController extends ChangeNotifier {
   }
 }
 
-/// Lista de mensajes + tarjetas de confirmación / ayuda + caja de escritura.
-class ChatView extends StatefulWidget {
-  const ChatView(this.ctl, {super.key, this.maxWidth = 780, this.compact = false, this.enabled = true, this.disabledHint});
+/// Conversación: tus órdenes como titulares, las respuestas como texto y las tarjetas de permiso o ayuda.
+class ChatFeed extends StatefulWidget {
+  const ChatFeed(this.ctl, {super.key, this.compact = false, this.enabled = true, this.padding = EdgeInsets.zero, this.onPick});
   final ChatController ctl;
-  final double maxWidth;
   final bool compact, enabled;
-  final String? disabledHint;
+  final EdgeInsets padding;
+  final ValueChanged<String>? onPick; // ideas cuando el chat está vacío
   @override
-  State<ChatView> createState() => _ChatViewState();
+  State<ChatFeed> createState() => _ChatFeedState();
 }
 
-class _ChatViewState extends State<ChatView> {
+class _ChatFeedState extends State<ChatFeed> {
   final scroll = ScrollController();
-  final text = TextEditingController();
-  final focus = FocusNode();
   ChatController get c => widget.ctl;
 
   @override
   void initState() {
     super.initState();
     c.addListener(_changed);
+    _bottom();
   }
 
   @override
-  void didUpdateWidget(ChatView o) {
+  void didUpdateWidget(ChatFeed o) {
     super.didUpdateWidget(o);
     if (o.ctl != c) {
       o.ctl.removeListener(_changed);
       c.addListener(_changed);
+      _bottom();
     }
   }
 
@@ -214,171 +221,88 @@ class _ChatViewState extends State<ChatView> {
   void dispose() {
     c.removeListener(_changed);
     scroll.dispose();
-    text.dispose();
-    focus.dispose();
     super.dispose();
   }
+
+  /// Baja al final. Se repite unos cuadros: la lista va midiendo los mensajes según aparecen.
+  void _bottom([int n = 4]) => WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (scroll.hasClients) scroll.jumpTo(scroll.position.maxScrollExtent);
+        if (n > 0) {
+          WidgetsBinding.instance.scheduleFrame();
+          _bottom(n - 1);
+        }
+      });
 
   void _changed() {
     if (!mounted) return;
     setState(() {});
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (scroll.hasClients) scroll.jumpTo(scroll.position.maxScrollExtent);
-    });
-  }
-
-  void _send() {
-    if (!widget.enabled) return;
-    c.send(text.text);
-    text.clear();
-    focus.requestFocus();
+    _bottom();
   }
 
   @override
   Widget build(BuildContext context) {
+    if (c.loading) return const Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)));
+    if (c.msgs.isEmpty && !c.busy) return _Hello(compact: widget.compact, onPick: widget.onPick ?? (_) {});
     final k = K.of(context);
-    final hp = widget.compact ? 14.0 : 24.0;
-    Widget center(Widget w) => Center(child: ConstrainedBox(constraints: BoxConstraints(maxWidth: widget.maxWidth), child: w));
+    final can = widget.enabled && !c.busy;
     final items = <Widget>[
-      for (final m in c.msgs) _msg(context, m),
+      for (final (i, m) in c.msgs.indexed) _msg(context, m, i),
       if (c.streaming.isNotEmpty) _model(context, c.streaming, live: true),
       if (c.busy && c.streaming.isEmpty && c.confirm == null && c.help == null) const _Typing(),
-      if (c.confirm != null) _ConfirmCard(c),
+      if (c.confirm != null && !widget.compact) ConfirmCard(c),
       if (c.help != null) _HelpCard(c),
-      if (c.err != null) _ErrorLine(c.err!, onWhy: widget.enabled && !c.busy ? () => c.send('Explícame en lenguaje sencillo qué significa este error y cómo solucionarlo: ${c.err}') : null),
-      if (!c.busy && c.usage.isNotEmpty)
-        Padding(padding: const EdgeInsets.only(top: 2, left: 2), child: Text(c.usage, style: mono(context, 10.5, col: k.mute))),
+      if (c.err != null) _ErrorLine(c.err!, onWhy: can ? () => c.send('Explícame en lenguaje sencillo qué significa este error y cómo solucionarlo: ${c.err}') : null),
+      if (!c.busy && c.usage.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: Text(c.usage, style: ts(12, c: k.mute))),
     ];
-    return Column(children: [
-      Expanded(
-        child: c.loading
-            ? const Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)))
-            : c.msgs.isEmpty && !c.busy
-                ? _Hello(compact: widget.compact, onPick: (s) {
-                    text.text = s;
-                    focus.requestFocus();
-                  })
-                : SelectionArea(
-                    child: ListView(
-                      controller: scroll,
-                      padding: EdgeInsets.fromLTRB(hp, 20, hp, 12),
-                      children: [for (final w in items) center(Padding(padding: const EdgeInsets.only(bottom: 14), child: Appear(child: w)))],
-                    ),
-                  ),
-      ),
-      Padding(
-        padding: EdgeInsets.fromLTRB(hp, 4, hp, widget.compact ? 10 : 18),
-        child: center(_composer(context, k)),
-      ),
-    ]);
-  }
-
-  Widget _composer(BuildContext context, K k) {
-    final can = widget.enabled;
-    return Container(
-      decoration: BoxDecoration(
-        color: k.s1,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: focus.hasFocus ? k.accent.withValues(alpha: .55) : k.line2),
-        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: k.dark ? .35 : .06), blurRadius: 24, offset: const Offset(0, 8))],
-      ),
-      padding: const EdgeInsets.fromLTRB(16, 6, 6, 6),
-      child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-        Expanded(
-          child: Focus(
-            onFocusChange: (_) => setState(() {}),
-            onKeyEvent: (n, e) {
-              if (e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.enter && !HardwareKeyboard.instance.isShiftPressed) {
-                _send();
-                return KeyEventResult.handled;
-              }
-              return KeyEventResult.ignored;
-            },
-            child: TextField(
-              controller: text,
-              focusNode: focus,
-              enabled: can,
-              minLines: 1,
-              maxLines: 6,
-              maxLength: 8000,
-              buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
-              style: body(context, 14.5, h: 1.4),
-              textInputAction: TextInputAction.newline,
-              decoration: InputDecoration(
-                hintText: can ? 'Escribe una orden o una pregunta…' : (widget.disabledHint ?? 'Sin conexión con la PC'),
-                filled: false,
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                disabledBorder: InputBorder.none,
-                contentPadding: const EdgeInsets.symmetric(vertical: 11),
-              ),
-            ),
-          ),
+    return SelectionArea(
+      child: ScrollConfiguration(
+        behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+        child: ListView(
+          controller: scroll,
+          padding: widget.padding,
+          children: [for (final w in items) Align(alignment: Alignment.centerLeft, child: Appear(child: w))],
         ),
-        if (!c.busy)
-          MicButton(onText: (t, done) {
-            text.text = t;
-            text.selection = TextSelection.collapsed(offset: t.length);
-          }),
-        const SizedBox(width: 6),
-        if (c.busy)
-          _RoundBtn(icon: KI.stop, tip: 'Detener respuesta', color: k.fg, bg: k.s2, onTap: c.cancel)
-        else
-          ListenableBuilder(
-            listenable: text,
-            builder: (_, __) => _RoundBtn(
-              icon: KI.arrowUp,
-              tip: 'Enviar (Enter)',
-              color: Colors.white,
-              bg: k.accent,
-              onTap: can && text.text.trim().isNotEmpty ? _send : null,
-            ),
-          ),
-      ]),
+      ),
     );
   }
 
-  Widget _msg(BuildContext context, Map<String, dynamic> m) => switch (m['role']) {
-        'user' => _user(context, '${m['text']}'),
-        'action' => _ActionLine('${m['text']}', image: m['image'] as String?, onWhy: widget.enabled && '${m['text']}'.startsWith('✗') ? () => c.send('Explícame en lenguaje sencillo por qué falló esto y qué puedo hacer: ${m['text']}') : null),
-        _ => _model(context, '${m['text']}'),
-      };
+  Widget _msg(BuildContext context, Map<String, dynamic> m, int i) {
+    final t = '${m['text']}';
+    return switch (m['role']) {
+      'user' => _user(context, t, i),
+      'action' => _ActionLine(t,
+          image: m['image'] as String?,
+          onWhy: widget.enabled && t.startsWith('✗') ? () => c.send('Explícame en lenguaje sencillo por qué falló esto y qué puedo hacer: $t') : null),
+      _ => _model(context, t),
+    };
+  }
 
-  Widget _user(BuildContext context, String t) {
-    final k = K.of(context);
-    return Align(
-      alignment: Alignment.centerRight,
+  Widget _user(BuildContext context, String t, int i) {
+    final big = t.length <= 160;
+    return Padding(
+      padding: EdgeInsets.only(top: i == 0 ? (widget.compact ? 8 : 4) : 34, bottom: widget.compact ? 12 : 14),
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: widget.maxWidth * .78),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
-          decoration: BoxDecoration(
-            color: k.s2,
-            border: Border.all(color: k.line),
-            borderRadius: const BorderRadius.only(
-                topLeft: Radius.circular(16), topRight: Radius.circular(16), bottomLeft: Radius.circular(16), bottomRight: Radius.circular(5)),
-          ),
-          child: Text(t, style: body(context, 14.5, h: 1.45)),
-        ),
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: Text(t, style: big ? display(context, 26) : ts(17, w: FontWeight.w600, c: K.of(context).fg, h: 1.4)),
       ),
     );
   }
 
   Widget _model(BuildContext context, String t, {bool live = false}) {
     final k = K.of(context);
-    return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Padding(padding: const EdgeInsets.only(top: 2), child: KLogo(20, key: ValueKey(live))),
-      const SizedBox(width: 12),
-      Expanded(
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 600),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          RichBody(t + (live ? ' ▍' : ''), color: k.fg),
+          RichBody(t + (live ? ' ▍' : ''), color: k.fg, size: widget.compact ? 16.5 : 16),
           if (!live)
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Row(children: [
-                IconB(KI.speaker, tip: 'Leer en voz alta', size: 26, onTap: () => Voice.instance.say(t)),
-                IconB(KI.clip, tip: 'Copiar', size: 26, onTap: () {
+            Transform.translate(
+              offset: const Offset(-6, 0),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                IconB(KI.speaker, tip: 'Leer en voz alta', size: 28, color: k.mute, onTap: () => Voice.instance.say(t)),
+                IconB(KI.clip, tip: 'Copiar', size: 28, color: k.mute, onTap: () {
                   Clipboard.setData(ClipboardData(text: t));
                   toast(context, 'Copiado');
                 }),
@@ -386,36 +310,240 @@ class _ChatViewState extends State<ChatView> {
             ),
         ]),
       ),
-    ]);
+    );
   }
 }
 
-class _RoundBtn extends StatelessWidget {
-  const _RoundBtn({required this.icon, required this.tip, required this.color, required this.bg, this.onTap});
-  final KIconData icon;
-  final String tip;
-  final Color color, bg;
-  final VoidCallback? onTap;
+/// Caja para pedir cosas: cápsula de cristal que se sienta sobre la línea de «ahora».
+class Composer extends StatefulWidget {
+  const Composer({super.key, required this.onSend, this.busy = false, this.onStop, this.enabled = true, this.controller, this.focus, this.height = 64, this.hint = 'Pide algo a tu PC', this.onVoice, this.autofocus = false});
+  final void Function(String text) onSend;
+  final bool busy, enabled, autofocus;
+  final VoidCallback? onStop, onVoice;
+  final TextEditingController? controller;
+  final FocusNode? focus;
+  final double height;
+  final String hint;
   @override
-  Widget build(BuildContext context) => Tooltip(
-        message: tip,
-        child: AnimatedOpacity(
-          duration: const Duration(milliseconds: 150),
-          opacity: onTap == null ? .35 : 1,
-          child: Material(
-            color: bg,
-            shape: const CircleBorder(),
-            child: InkWell(onTap: onTap, customBorder: const CircleBorder(), child: SizedBox(width: 38, height: 38, child: KIcon(icon, size: 20, color: color))),
-          ),
+  State<Composer> createState() => _ComposerState();
+}
+
+class _ComposerState extends State<Composer> {
+  late final text = widget.controller ?? TextEditingController();
+  late final focus = widget.focus ?? FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.autofocus) WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? focus.requestFocus() : null);
+  }
+
+  @override
+  void dispose() {
+    if (widget.controller == null) text.dispose();
+    if (widget.focus == null) focus.dispose();
+    super.dispose();
+  }
+
+  void _send() {
+    final t = text.text.trim();
+    if (!widget.enabled || widget.busy || t.isEmpty) return;
+    // Atajos de texto propios: «/gg» → la frase guardada en Ajustes.
+    final snip = t.startsWith('/') ? Prefs.instance.snippets[t.substring(1).toLowerCase()] : null;
+    text.clear();
+    widget.onSend(snip ?? t);
+    focus.requestFocus();
+  }
+
+  Future<void> _attach() async {
+    final r = await FilePicker.pickFiles();
+    addFiles(text, [for (final f in r) f.path ?? ''].where((p) => p.isNotEmpty).toList());
+    focus.requestFocus();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final k = K.of(context);
+    final small = widget.height < 64;
+    final go = small ? 44.0 : 44.0;
+    final desk = Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+    return Glass(
+      kind: GlassKind.bar,
+      radius: widget.height / 2,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: widget.height),
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(small ? 22 : 26, 0, small ? 8 : 10, 0),
+          child: Row(children: [
+            Expanded(
+              child: Focus(
+                onKeyEvent: (n, e) {
+                  if (desk && e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.enter && !HardwareKeyboard.instance.isShiftPressed) {
+                    _send();
+                    return KeyEventResult.handled;
+                  }
+                  return KeyEventResult.ignored;
+                },
+                child: TextField(
+                  controller: text,
+                  focusNode: focus,
+                  enabled: widget.enabled,
+                  minLines: 1,
+                  maxLines: 6,
+                  maxLength: 8000,
+                  buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
+                  style: ts(17, c: k.fg),
+                  cursorWidth: 1.6,
+                  textInputAction: desk ? TextInputAction.newline : TextInputAction.send,
+                  onSubmitted: desk ? null : (_) => _send(),
+                  decoration: InputDecoration(
+                    hintText: tr(widget.enabled ? widget.hint : 'Sin conexión con la PC'),
+                    hintStyle: ts(17, c: k.mute),
+                    hintMaxLines: 1,
+                    filled: false,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    disabledBorder: InputBorder.none,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            ListenableBuilder(
+              listenable: text,
+              builder: (_, __) {
+                final has = text.text.trim().isNotEmpty;
+                return Row(mainAxisSize: MainAxisSize.min, children: [
+                  if (desk) ...[
+                    IconB(KI.add, tip: 'Adjuntar archivos', size: 40, iconSize: 20, color: k.mute, onTap: widget.enabled ? _attach : null),
+                    const SizedBox(width: 4),
+                    IconB(KI.mic, tip: 'Dictar', size: 40, iconSize: 20, color: k.mute, onTap: widget.enabled
+                        ? () {
+                            focus.requestFocus();
+                            windowsDictation();
+                          }
+                        : null),
+                    const SizedBox(width: 4),
+                  ],
+                  if (widget.busy)
+                    IconB(KI.stop, tip: 'Detener', size: go, iconSize: 20, metal: true, onTap: widget.onStop)
+                  else if (!desk && !has && widget.onVoice != null)
+                    IconB(KI.mic, tip: 'Hablar', size: go, iconSize: 21, metal: true, onTap: widget.onVoice)
+                  else
+                    IconB(KI.arrowUp, tip: 'Enviar', size: go, iconSize: 20, metal: true, onTap: _send),
+                ]);
+              },
+            ),
+          ]),
         ),
+      ),
+    );
+  }
+}
+
+/// Añade rutas de archivos al texto para que Kairo los lea, mueva o resuma.
+void addFiles(TextEditingController text, List<String> paths) {
+  if (paths.isEmpty) return;
+  final l = paths.take(10).toList();
+  final add = l.length == 1 ? 'Archivo: "${l.first}"' : 'Archivos:\n${l.map((p) => '- "$p"').join('\n')}';
+  text.text = text.text.trim().isEmpty ? '$add\n' : '${text.text.trimRight()}\n$add\n';
+  text.selection = TextSelection.collapsed(offset: text.text.length);
+}
+
+/// Soltar archivos sobre la ventana (solo en la PC).
+class FileDrop extends StatefulWidget {
+  const FileDrop({super.key, required this.child, required this.onFiles});
+  final Widget child;
+  final ValueChanged<List<String>> onFiles;
+  @override
+  State<FileDrop> createState() => _FileDropState();
+}
+
+class _FileDropState extends State<FileDrop> {
+  bool over = false;
+  @override
+  Widget build(BuildContext context) {
+    final k = K.of(context);
+    return DropTarget(
+      onDragEntered: (_) => setState(() => over = true),
+      onDragExited: (_) => setState(() => over = false),
+      onDragDone: (d) {
+        setState(() => over = false);
+        widget.onFiles([for (final f in d.files) f.path].where((p) => p.isNotEmpty).toList());
+      },
+      child: Stack(fit: StackFit.expand, children: [
+        widget.child,
+        if (over)
+          IgnorePointer(
+            child: Container(
+              margin: const EdgeInsets.all(14),
+              decoration: BoxDecoration(color: k.accent.withValues(alpha: .08), borderRadius: BorderRadius.circular(24), border: Border.all(color: k.accent, width: 1.5)),
+              alignment: Alignment.center,
+              child: Glass(kind: GlassKind.bar, radius: 24, pad: const EdgeInsets.symmetric(horizontal: 22, vertical: 12), child: KText('Suelta aquí para añadir los archivos al mensaje', style: ts(15, w: FontWeight.w500, c: k.fg))),
+            ),
+          ),
+      ]),
+    );
+  }
+}
+
+/// Chat completo para el móvil: conversación y caja de escribir.
+class ChatView extends StatefulWidget {
+  const ChatView(this.ctl, {super.key, this.enabled = true, this.onVoice});
+  final ChatController ctl;
+  final bool enabled;
+  final VoidCallback? onVoice;
+  @override
+  State<ChatView> createState() => _ChatViewState();
+}
+
+class _ChatViewState extends State<ChatView> {
+  final text = TextEditingController();
+  final focus = FocusNode();
+  @override
+  void dispose() {
+    text.dispose();
+    focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: widget.ctl,
+        builder: (context, _) => Column(children: [
+          Expanded(
+            child: ClipRect(
+              child: ChatFeed(widget.ctl, compact: true, enabled: widget.enabled, padding: const EdgeInsets.fromLTRB(24, 6, 24, 18), onPick: (s) {
+                text.text = s;
+                focus.requestFocus();
+              }),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+            child: Composer(
+              controller: text,
+              focus: focus,
+              height: 60,
+              enabled: widget.enabled,
+              busy: widget.ctl.busy,
+              onStop: widget.ctl.cancel,
+              onSend: widget.ctl.send,
+              onVoice: widget.onVoice,
+            ),
+          ),
+        ]),
       );
 }
 
 /// Texto de la IA con negritas, `código` y bloques ``` en monoespaciada.
 class RichBody extends StatelessWidget {
-  const RichBody(this.text, {super.key, required this.color});
+  const RichBody(this.text, {super.key, required this.color, this.size = 16});
   final String text;
   final Color color;
+  final double size;
   @override
   Widget build(BuildContext context) {
     final k = K.of(context);
@@ -425,13 +553,13 @@ class RichBody extends StatelessWidget {
         if (i.isOdd)
           Container(
             width: double.infinity,
-            margin: const EdgeInsets.symmetric(vertical: 6),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(color: k.s2, borderRadius: BorderRadius.circular(10), border: Border.all(color: k.line)),
-            child: Text(parts[i].replaceFirst(RegExp(r'^[a-zA-Z0-9_+-]*\n'), '').trimRight(), style: mono(context, 12.5, col: k.fg)),
+            margin: const EdgeInsets.symmetric(vertical: 8),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(color: k.q, borderRadius: BorderRadius.circular(14)),
+            child: Text(parts[i].replaceFirst(RegExp(r'^[a-zA-Z0-9_+-]*\n'), '').trimRight(), style: code(context, 13)),
           )
         else if (parts[i].trim().isNotEmpty)
-          Text.rich(TextSpan(children: _inline(context, _lists(parts[i].trim()))), style: body(context, 14.5, h: 1.6)),
+          Text.rich(TextSpan(children: _inline(context, _lists(parts[i].trim()))), style: ts(size, c: color, h: 1.6)),
     ]);
   }
 
@@ -449,9 +577,9 @@ class RichBody extends StatelessWidget {
     for (final m in rx.allMatches(s)) {
       if (m.start > last) out.add(TextSpan(text: s.substring(last, m.start)));
       if (m.group(1) != null) {
-        out.add(TextSpan(text: m.group(1), style: ts(14.5, w: FontWeight.w700, c: k.fg)));
+        out.add(TextSpan(text: m.group(1), style: ts(size, w: FontWeight.w600, c: k.fg, h: 1.6)));
       } else {
-        out.add(TextSpan(text: m.group(2), style: mono(context, 13, col: k.accent).copyWith(backgroundColor: k.accentSoft)));
+        out.add(TextSpan(text: m.group(2), style: code(context, size - 2, col: k.act)));
       }
       last = m.end;
     }
@@ -470,69 +598,110 @@ class _ActionLine extends StatelessWidget {
   Widget build(BuildContext context) {
     final k = K.of(context);
     final (icon, col, t) = switch (text.isEmpty ? '' : text.substring(0, 1)) {
-      '✓' => (KI.check, k.green, text.substring(1).trim()),
-      '✗' => (KI.close, k.accent, text.substring(1).trim()),
+      '✓' => (KI.check, k.accent, text.substring(1).trim()),
+      '✗' => (KI.close, k.bad, text.substring(1).trim()),
       '⚠' => (KI.warning, k.amber, text.substring(1).trim()),
       '⏳' || '⏰' => (KI.clock, k.amber, text.substring(1).trim()),
-      _ => (KI.bolt, k.dim, text),
+      _ => (KI.bolt, k.mute, text),
     };
     return Padding(
-      padding: const EdgeInsets.only(left: 32),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-        decoration: BoxDecoration(
-          color: col.withValues(alpha: .07),
-          borderRadius: BorderRadius.circular(9),
-          border: Border(left: BorderSide(color: col, width: 2.5)),
-        ),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          KIcon(icon, size: 15, color: col),
-          const SizedBox(width: 8),
-          Expanded(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 600),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+          Padding(padding: const EdgeInsets.only(top: 2), child: KIcon(icon, size: 17, color: col)),
+          const SizedBox(width: 10),
+          Flexible(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(t, style: mono(context, 12, col: k.fg.withValues(alpha: .85))),
+              Text(t, style: ts(14.5, c: k.ink2)),
               if (image != null) _Thumb(image!),
             ]),
           ),
-          if (onWhy != null) TextButton(onPressed: onWhy, child: KText('¿Por qué?', style: ts(11.5, w: FontWeight.w600, c: k.accent))),
+          if (onWhy != null) ...[const SizedBox(width: 12), Btn('¿Por qué?', small: true, onTap: onWhy)],
         ]),
       ),
     );
   }
 }
 
-class _ConfirmCard extends StatelessWidget {
-  const _ConfirmCard(this.c);
+String _ago(int ms) {
+  final d = DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(ms));
+  if (d.inDays >= 60) return 'hace ${d.inDays ~/ 30} meses';
+  if (d.inDays >= 30) return 'hace un mes';
+  if (d.inDays >= 2) return 'hace ${d.inDays} días';
+  if (d.inDays == 1) return 'ayer';
+  return d.inHours >= 1 ? 'hace ${d.inHours} h' : 'hace un momento';
+}
+
+String sizeText(num b) {
+  if (b >= 1 << 30) return '${(b / (1 << 30)).toStringAsFixed(1).replaceAll('.', ',')} GB';
+  if (b >= 1 << 20) return '${(b / (1 << 20)).toStringAsFixed(b > 10 << 20 ? 0 : 1).replaceAll('.', ',')} MB';
+  return '${(b / 1024).ceil()} KB';
+}
+
+/// Qué dice la tarjeta de permiso según la acción: (aceptar, rechazar, aclaración).
+(String, String, String) confirmWords(Map<String, dynamic> p) {
+  final s = '${p['summary']}';
+  const wait = 'Aún no se ha hecho nada';
+  return switch ('${p['action']}') {
+    'delete_to_recycle' => ('Borrar', 'No borrar', 'Podrás recuperarlo de la Papelera'),
+    'power_action' when s.startsWith('Apagar') => ('Apagar', 'Dejarla encendida', 'Tendrás 30 segundos para cancelarlo'),
+    'power_action' when s.startsWith('Reiniciar') => ('Reiniciar', 'Ahora no', 'Tendrás 30 segundos para cancelarlo'),
+    'power_action' => ('Suspender', 'Ahora no', wait),
+    'move_path' => ('Mover', 'No mover', wait),
+    'modify_file' => ('Cambiar', 'Dejarlo igual', 'Se guarda una copia de cómo estaba'),
+    'close_app' => ('Cerrar', 'No cerrar', wait),
+    'uninstall_program' => ('Desinstalar', 'No', wait),
+    _ => ('Permitir', 'No permitir', 'Si no respondes en 2 minutos se cancela'),
+  };
+}
+
+/// Tarjeta de permiso: qué va a pasar, con qué archivos, y dos botones claros.
+class ConfirmCard extends StatelessWidget {
+  const ConfirmCard(this.c, {super.key});
   final ChatController c;
   @override
   Widget build(BuildContext context) {
     final k = K.of(context);
     final p = c.confirm!;
-    return Panel(
-      border: k.amber.withValues(alpha: .5),
-      color: k.amber.withValues(alpha: .06),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          KIcon(KI.shield, size: 18, color: k.amber),
-          const SizedBox(width: 8),
-          KText('CONFIRMACIÓN NECESARIA', style: ts(11, w: FontWeight.w700, c: k.amber, family: fMono, ls: 1)),
-          const Spacer(),
-          KText('${p['action']}', style: mono(context, 11)),
+    final (yes, no, hint) = confirmWords(p);
+    final items = [for (final x in (p['items'] as List? ?? const [])) Map<String, dynamic>.from(x as Map)];
+    final more = (p['more'] as num?)?.toInt() ?? 0;
+    final phone = MediaQuery.sizeOf(context).width < 600;
+    Future<void> allow() async {
+      if (await Guard.instance.verify(context, 'Aprobar: ${p['summary']}')) c.answerConfirm(true);
+    }
+
+    final buttons = [Btn(no, wide: phone, onTap: () => c.answerConfirm(false)), const SizedBox(width: 10, height: 10), Btn(yes, kind: BtnKind.primary, wide: phone, onTap: allow)];
+    return Padding(
+      padding: const EdgeInsets.only(top: 12, bottom: 14),
+      child: Glass(
+        pad: const EdgeInsets.symmetric(horizontal: 22, vertical: 20),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(child: Text('${p['summary']}', style: ts(17, w: FontWeight.w600, c: k.fg, h: 1.3))),
+            if (p['bytes'] is num) Padding(padding: const EdgeInsets.only(left: 12), child: Text(tr(sizeText(p['bytes'] as num)), style: ts(17, w: FontWeight.w600, c: k.fg, h: 1.3))),
+          ]),
+          const SizedBox(height: 8),
+          for (final (i, x) in items.indexed)
+            Container(
+              constraints: const BoxConstraints(minHeight: 42),
+              decoration: BoxDecoration(border: Border(bottom: BorderSide(color: i == items.length - 1 && more == 0 ? Colors.transparent : k.line))),
+              child: Row(children: [
+                Expanded(child: Text('${x['name']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(14.5, c: k.fg))),
+                if (x['ts'] is int) Text(_ago(x['ts'] as int), style: ts(13, c: k.mute)),
+              ]),
+            ),
+          if (more > 0) Padding(padding: const EdgeInsets.only(top: 10), child: Text(tr('y $more más'), style: ts(13, c: k.mute))),
+          const SizedBox(height: 14),
+          if (phone) ...[
+            Text(tr(hint), style: ts(13, c: k.mute)),
+            const SizedBox(height: 14),
+            ...buttons.reversed,
+          ] else
+            Row(children: [Expanded(child: Text(tr(hint), style: ts(13, c: k.mute))), ...buttons]),
         ]),
-        const SizedBox(height: 10),
-        KText('${p['summary']}', style: body(context, 15, w: FontWeight.w600, h: 1.4)),
-        const SizedBox(height: 4),
-        KText('Aún no se ha ejecutado. Si no respondes en 2 minutos se cancela.', style: dim(context, 12.5)),
-        const SizedBox(height: 14),
-        Row(children: [
-          Expanded(child: Btn('Rechazar', kind: BtnKind.ghost, wide: true, onTap: () => c.answerConfirm(false))),
-          const SizedBox(width: 10),
-          Expanded(
-              child: Btn('Permitir', icon: KI.check, kind: BtnKind.primary, wide: true, onTap: () async {
-            if (await Guard.instance.verify(context, 'Aprobar: ${p['summary']}')) c.answerConfirm(true);
-          })),
-        ]),
-      ]),
+      ),
     );
   }
 }
@@ -545,23 +714,20 @@ class _HelpCard extends StatelessWidget {
     final k = K.of(context);
     final p = c.help!;
     final opts = [for (final o in (p['options'] as List? ?? const [])) Map<String, dynamic>.from(o as Map)];
-    return Panel(
-      border: k.blue.withValues(alpha: .5),
-      color: k.blue.withValues(alpha: .06),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          KIcon(KI.pauseCircle, size: 18, color: k.blue),
-          const SizedBox(width: 8),
-          KText('TAREA EN PAUSA · KAIRO PIDE AYUDA', style: ts(11, w: FontWeight.w700, c: k.blue, family: fMono, ls: 1)),
+    return Padding(
+      padding: const EdgeInsets.only(top: 12, bottom: 14),
+      child: Glass(
+        pad: const EdgeInsets.symmetric(horizontal: 22, vertical: 20),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          KText('Kairo necesita tu ayuda', style: ts(17, w: FontWeight.w600, c: k.fg)),
+          const SizedBox(height: 6),
+          Text('${p['message']}', style: ts(15, c: k.ink2, h: 1.5)),
+          const SizedBox(height: 16),
+          Wrap(spacing: 10, runSpacing: 10, children: [
+            for (final o in opts) Btn('${o['label']}', kind: o['id'] == 'retry' ? BtnKind.primary : BtnKind.soft, onTap: () => c.answerHelp('${o['id']}')),
+          ]),
         ]),
-        const SizedBox(height: 10),
-        KText('${p['message']}', style: body(context, 14, h: 1.45)),
-        const SizedBox(height: 12),
-        Wrap(spacing: 8, runSpacing: 8, children: [
-          for (final o in opts)
-            Btn('${o['label']}', small: true, kind: o['id'] == 'retry' ? BtnKind.primary : BtnKind.soft, onTap: () => c.answerHelp('${o['id']}')),
-        ]),
-      ]),
+      ),
     );
   }
 }
@@ -573,15 +739,13 @@ class _ErrorLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final k = K.of(context);
-    return Panel(
-      pad: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      color: k.accentSoft,
-      border: k.accent.withValues(alpha: .35),
+    return Padding(
+      padding: const EdgeInsets.only(top: 4, bottom: 10),
       child: Row(children: [
-        KIcon(KI.error, size: 17, color: k.accent),
+        KIcon(KI.error, size: 18, color: k.bad),
         const SizedBox(width: 10),
-        Expanded(child: Text(t, style: body(context, 13, col: k.fg))),
-        if (onWhy != null) TextButton(onPressed: onWhy, child: KText('¿Por qué?', style: ts(11.5, w: FontWeight.w600, c: k.accent))),
+        Expanded(child: Text(t, style: ts(14.5, c: k.fg))),
+        if (onWhy != null) Btn('¿Por qué?', small: true, onTap: onWhy),
       ]),
     );
   }
@@ -594,7 +758,13 @@ class _Typing extends StatefulWidget {
 }
 
 class _TypingState extends State<_Typing> with SingleTickerProviderStateMixin {
-  late final a = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100))..repeat();
+  late final a = AnimationController(vsync: this, duration: const Duration(milliseconds: 1600));
+  @override
+  void initState() {
+    super.initState();
+    if (motionOn) a.repeat(reverse: true);
+  }
+
   @override
   void dispose() {
     a.dispose();
@@ -604,94 +774,78 @@ class _TypingState extends State<_Typing> with SingleTickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final k = K.of(context);
-    return Row(children: [
-      AnimatedBuilder(
+    // Una línea de luz que respira mientras la PC trabaja.
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: AnimatedBuilder(
         animation: a,
-        builder: (_, c) => Transform.scale(scale: Prefs.instance.reduceMotion ? 1 : 1 + .08 * math.sin(a.value * 2 * math.pi), child: c),
-        child: const KLogo(20),
-      ),
-      const SizedBox(width: 12),
-      AnimatedBuilder(
-        animation: a,
-        builder: (_, __) => Row(children: [
-          for (var i = 0; i < 3; i++)
-            Container(
-              width: 6,
-              height: 6,
-              margin: const EdgeInsets.only(right: 5),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: k.accent.withValues(alpha: .25 + .75 * (((a.value * 3 - i) % 3) < 1 ? 1 - ((a.value * 3 - i) % 3) : 0)),
-              ),
-            ),
-          const SizedBox(width: 6),
-          KText('Pensando…', style: dim(context, 12.5)),
+        builder: (_, __) => Row(mainAxisSize: MainAxisSize.min, children: [
+          SizedBox(width: 26 + 30 * Curves.easeInOut.transform(motionOn ? a.value : .5), child: const NowLine()),
+          const SizedBox(width: 14),
+          KText('Pensando', style: ts(15, c: k.mute)),
         ]),
-      ),
-    ]);
-  }
-}
-
-class _Hello extends StatelessWidget {
-  const _Hello({required this.compact, required this.onPick});
-  final bool compact;
-  final ValueChanged<String> onPick;
-  static const _ideas = [
-    ('Sube el volumen al 40 %', KI.volume),
-    ('¿Cuánto espacio libre tengo en el disco?', KI.disk),
-    ('Abre Spotify y pon mi lista de favoritos', KI.playCircle),
-    ('Crea una nota en el Escritorio con mis tareas de hoy', KI.note),
-  ];
-  @override
-  Widget build(BuildContext context) {
-    final k = K.of(context);
-    return BrandGlow(
-      child: Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 620),
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            KText('// listo para trabajar', style: mono(context, 12, col: k.accent)),
-            const SizedBox(height: 10),
-            Text.rich(
-              TextSpan(children: [
-                const TextSpan(text: '¿Qué hacemos '),
-                TextSpan(text: 'hoy?', style: TextStyle(color: k.mute)),
-              ]),
-              style: display(context, compact ? 34 : 46),
-            ),
-            const SizedBox(height: 10),
-            KText('Pide una acción en tu PC o haz cualquier pregunta. Las acciones delicadas siempre piden confirmación.',
-                style: dim(context, 14.5)),
-            const SizedBox(height: 22),
-            Wrap(spacing: 8, runSpacing: 8, children: [
-              for (final i in _ideas.take(compact ? 3 : 4))
-                Material(
-                  color: k.s1,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: k.line)),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: () => onPick(i.$1),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                      child: Row(mainAxisSize: MainAxisSize.min, children: [
-                        KIcon(i.$2, size: 16, color: k.accent),
-                        const SizedBox(width: 8),
-                        Text(i.$1, style: body(context, 13)),
-                      ]),
-                    ),
-                  ),
-                ),
-            ]),
-          ]),
-        ),
-      ),
       ),
     );
   }
 }
 
+/// Ideas para empezar. Cada vez que se abre un chat salen 4 distintas al azar.
+const chatIdeas = [
+  ('Sube el volumen al 40 %', KI.volume),
+  ('¿Cuánto espacio libre tengo en el disco?', KI.disk),
+  ('Abre Spotify y pon mi lista de favoritos', KI.playCircle),
+  ('Crea una nota en el Escritorio con mis tareas de hoy', KI.note),
+  ('Limpia mi PC y dime cuánto liberas', KI.trash),
+  ('¿Qué programas están usando más memoria?', KI.gauge),
+  ('Mide la velocidad de mi internet', KI.globe),
+  ('Recuérdame en 30 minutos revisar el correo', KI.clock),
+  ('Activa el modo concentración 25 minutos', KI.eye),
+  ('¿Qué tiempo hace hoy?', KI.globe),
+  ('Ordena mi carpeta de Descargas', KI.folder),
+  ('Busca los archivos más grandes que tengo', KI.search),
+  ('¿Qué canción está sonando?', KI.playCircle),
+  ('Enséñame la letra de esta canción', KI.note),
+  ('Bloquea la PC', KI.lock),
+  ('¿Qué tengo pendiente esta semana?', KI.calendar),
+  ('Cuando llegue un PDF a Descargas, avísame', KI.bell),
+  ('¿Qué programas tienen actualización?', KI.update),
+  ('¿Cuánto he usado la PC esta semana?', KI.gauge),
+  ('Resume el último PDF de mis Descargas', KI.note),
+  ('Baja solo el volumen de Discord', KI.volume),
+  ('¿Qué arranca junto con Windows?', KI.bolt),
+  ('Explícame algo curioso en dos frases', KI.sparkle),
+  ('Ayúdame a escribir un mensaje formal', KI.pencil),
+];
+
+class _Hello extends StatefulWidget {
+  const _Hello({required this.compact, required this.onPick});
+  final bool compact;
+  final ValueChanged<String> onPick;
+  @override
+  State<_Hello> createState() => _HelloState();
+}
+
+class _HelloState extends State<_Hello> {
+  late final ideas = ([...chatIdeas]..shuffle()).take(4).toList();
+
+  @override
+  Widget build(BuildContext context) {
+    final k = K.of(context);
+    return ListView(padding: EdgeInsets.fromLTRB(widget.compact ? 24 : 0, 8, widget.compact ? 24 : 0, 24), children: [
+      KText('¿Qué hacemos?', style: display(context, 26)),
+      const SizedBox(height: 14),
+      for (final (n, i) in ideas.indexed)
+        RowTap(
+          onTap: () => widget.onPick(i.$1),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 58),
+            decoration: BoxDecoration(border: Border(bottom: BorderSide(color: n == 3 ? Colors.transparent : k.line))),
+            child: Row(children: [KIcon(i.$2, size: 20, color: k.mute), const SizedBox(width: 16), Expanded(child: Text(i.$1, style: ts(15.5, c: k.fg)))]),
+          ),
+        ),
+    ]);
+  }
+}
 
 /// Miniatura de una captura de pantalla (solo en directo; no se guarda en el historial). Clic para ampliar.
 class _Thumb extends StatelessWidget {
@@ -720,10 +874,10 @@ class _Thumb extends StatelessWidget {
         child: MouseRegion(
           cursor: SystemMouseCursors.zoomIn,
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(13),
             child: Container(
               constraints: const BoxConstraints(maxHeight: 160, maxWidth: 280),
-              decoration: BoxDecoration(border: Border.all(color: k.line2)),
+              decoration: BoxDecoration(border: Border.all(color: k.q2)),
               child: Image.memory(bytes, fit: BoxFit.contain, gaplessPlayback: true),
             ),
           ),

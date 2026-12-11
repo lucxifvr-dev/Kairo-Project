@@ -6,7 +6,7 @@ modificarlo y redistribuirlo respetando sus condiciones.
 La **marca** no lo es. Son del autor (.lucxifvr_) y **no** se incluyen en la licencia:
 
 - el nombre **Kairo** aplicado a esta aplicación;
-- el logotipo de la **K con dos nodos** y sus variantes (iconos de la app, del instalador y de la bandeja);
+- el logotipo de la **estrella de cuatro puntas con una órbita** y sus variantes (iconos de la app, del instalador y de la bandeja);
 - el alias **.lucxifvr_**, su icono y la firma «hecho por .lucxifvr_».
 
 ## Lo que puedes hacer

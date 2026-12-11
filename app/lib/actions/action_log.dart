@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import '../app_paths.dart';
 
 /// Registro persistente de acciones: %APPDATA%\Kairo\actions.jsonl (una línea JSON por acción).
 class ActionLog {
@@ -10,7 +11,7 @@ class ActionLog {
 
   Future<void> load() async {
     if (_ready) return;
-    final base = Platform.environment['APPDATA'] ?? Directory.systemTemp.path;
+    final base = appDataBase;
     final d = Directory('$base${Platform.pathSeparator}Kairo');
     await d.create(recursive: true);
     _f = File('${d.path}${Platform.pathSeparator}actions.jsonl');

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import '../app_paths.dart';
 
 /// Presupuesto diario de tokens. Cuenta los tokens que informan las IAs y avisa al llegar al 80 % y al 100 %.
 /// Archivo: %APPDATA%\Kairo\budget.json
@@ -33,7 +34,7 @@ class TokenBudget {
   }
 
   Future<void> load() async {
-    final dir = Platform.environment['APPDATA'] ?? Directory.systemTemp.path;
+    final dir = appDataBase;
     _f = File('$dir${Platform.pathSeparator}Kairo${Platform.pathSeparator}budget.json');
     try {
       if (await _f.exists()) {

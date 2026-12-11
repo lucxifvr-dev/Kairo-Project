@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
@@ -92,6 +93,28 @@ class Notifier with WidgetsBindingObserver {
     try {
       await _a?.stopForegroundService();
       status.value = '';
+    } catch (_) {}
+  }
+
+  /// «Busca mi móvil»: alarma insistente (suena hasta que se quita), aunque el móvil esté en silencio de notificaciones.
+  Future<void> ring() async {
+    await init();
+    if (!_ready) return;
+    try {
+      await _p.show(
+        id: 9999,
+        title: '📱 Kairo te está buscando',
+        body: 'La PC pidió que sonara este móvil. Toca para apagar.',
+        notificationDetails: NotificationDetails(
+            android: AndroidNotificationDetails('kairo_ring', 'Buscar el móvil',
+                channelDescription: 'Suena cuando la PC busca este móvil',
+                importance: Importance.max,
+                priority: Priority.max,
+                category: AndroidNotificationCategory.alarm,
+                audioAttributesUsage: AudioAttributesUsage.alarm,
+                fullScreenIntent: true,
+                additionalFlags: Int32List.fromList([4 /* FLAG_INSISTENT */]))),
+      );
     } catch (_) {}
   }
 

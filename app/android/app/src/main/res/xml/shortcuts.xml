@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Atajos al mantener pulsado el icono de Kairo. Google Assistant también los usa:
+     «Ok Google, abre Bloquear PC en Kairo». -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <capability android:name="actions.intent.OPEN_APP_FEATURE">
+        <intent android:action="es.antonborri.home_widget.action.LAUNCH"
+            android:targetPackage="dev.lucxifvr.kairo" android:targetClass="dev.lucxifvr.kairo.MainActivity">
+            <parameter android:name="feature" android:key="feature"/>
+        </intent>
+    </capability>
+    <shortcut android:shortcutId="new" android:enabled="true" android:icon="@drawable/ic_k_chat"
+        android:shortcutShortLabel="@string/sc_new_short" android:shortcutLongLabel="@string/sc_new_long">
+        <intent android:action="es.antonborri.home_widget.action.LAUNCH" android:data="kairo://new"
+            android:targetPackage="dev.lucxifvr.kairo" android:targetClass="dev.lucxifvr.kairo.MainActivity"/>
+        <capability-binding android:key="actions.intent.OPEN_APP_FEATURE">
+            <parameter-binding android:key="feature" android:value="@string/sc_new_short"/>
+        </capability-binding>
+    </shortcut>
+    <shortcut android:shortcutId="wake" android:enabled="true" android:icon="@drawable/ic_k_power"
+        android:shortcutShortLabel="@string/sc_wake_short" android:shortcutLongLabel="@string/sc_wake_long">
+        <intent android:action="es.antonborri.home_widget.action.LAUNCH" android:data="kairo://wake"
+            android:targetPackage="dev.lucxifvr.kairo" android:targetClass="dev.lucxifvr.kairo.MainActivity"/>
+        <capability-binding android:key="actions.intent.OPEN_APP_FEATURE">
+            <parameter-binding android:key="feature" android:value="@string/sc_wake_short"/>
+        </capability-binding>
+    </shortcut>
+    <shortcut android:shortcutId="lock" android:enabled="true" android:icon="@drawable/ic_k_lock"
+        android:shortcutShortLabel="@string/sc_lock_short" android:shortcutLongLabel="@string/sc_lock_long">
+        <intent android:action="es.antonborri.home_widget.action.LAUNCH" android:data="kairo://lock"
+            android:targetPackage="dev.lucxifvr.kairo" android:targetClass="dev.lucxifvr.kairo.MainActivity"/>
+        <capability-binding android:key="actions.intent.OPEN_APP_FEATURE">
+            <parameter-binding android:key="feature" android:value="@string/sc_lock_short"/>
+        </capability-binding>
+    </shortcut>
+    <shortcut android:shortcutId="panic" android:enabled="true" android:icon="@drawable/ic_k_stop"
+        android:shortcutShortLabel="@string/sc_panic_short" android:shortcutLongLabel="@string/sc_panic_long">
+        <intent android:action="es.antonborri.home_widget.action.LAUNCH" android:data="kairo://panic"
+            android:targetPackage="dev.lucxifvr.kairo" android:targetClass="dev.lucxifvr.kairo.MainActivity"/>
+        <capability-binding android:key="actions.intent.OPEN_APP_FEATURE">
+            <parameter-binding android:key="feature" android:value="@string/sc_panic_short"/>
+        </capability-binding>
+    </shortcut>
+</shortcuts>

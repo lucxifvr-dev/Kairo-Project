@@ -18,6 +18,17 @@ class SysInfo {
   /// Uso de CPU desde la llamada anterior (la primera vez mide 200 ms).
   Future<double> cpu() async {
     Future<(int, int)> read() async {
+      if (Platform.isLinux) {
+        // /proc/stat: cpu user nice system idle iowait irq softirq steal
+        final f = (await File('/proc/stat').readAsLines()).first.split(RegExp(r'\s+')).skip(1).map(int.tryParse).whereType<int>().toList();
+        return (f[3] + (f.length > 4 ? f[4] : 0), f.fold<int>(0, (a, b) => a + b));
+      }
+      if (Platform.isMacOS) {
+        final r = await Process.run('ps', ['-A', '-o', '%cpu']);
+        final sum = '${r.stdout}'.split('\n').skip(1).map((e) => double.tryParse(e.trim()) ?? 0).fold<double>(0, (a, b) => a + b);
+        final busy = (sum / Platform.numberOfProcessors).clamp(0, 100) * 10;
+        return (1000 - busy.round(), 1000); // muestra instantánea
+      }
       final p = calloc<Uint64>(3);
       try {
         _times(p, p + 1, p + 2);
@@ -41,6 +52,23 @@ class SysInfo {
 
   /// (usada MB, total MB)
   (int, int) ram() {
+    if (Platform.isLinux) {
+      final m = <String, int>{};
+      for (final l in File('/proc/meminfo').readAsLinesSync()) {
+        final x = RegExp(r'^(\w+):\s+(\d+)').firstMatch(l);
+        if (x != null) m[x[1]!] = int.parse(x[2]!);
+      }
+      final t = m['MemTotal'] ?? 0, av = m['MemAvailable'] ?? 0;
+      return ((t - av) ~/ 1024, t ~/ 1024);
+    }
+    if (Platform.isMacOS) {
+      final t = int.tryParse('${Process.runSync('sysctl', ['-n', 'hw.memsize']).stdout}'.trim()) ?? 0;
+      final vm = '${Process.runSync('vm_stat', []).stdout}';
+      int pages(String k) => int.tryParse(RegExp('$k:\\s+(\\d+)').firstMatch(vm)?[1] ?? '') ?? 0;
+      final ps = int.tryParse(RegExp(r'page size of (\d+)').firstMatch(vm)?[1] ?? '') ?? 4096;
+      final free = (pages('Pages free') + pages('Pages inactive') + pages('Pages speculative')) * ps;
+      return ((t - free) ~/ (1 << 20), t ~/ (1 << 20));
+    }
     // MEMORYSTATUSEX: dwLength(4) dwMemoryLoad(4) ullTotalPhys(8) ullAvailPhys(8) ... = 64 bytes
     final p = calloc<Uint8>(64);
     try {
@@ -53,11 +81,18 @@ class SysInfo {
     }
   }
 
-  int uptimeMin() => _tick() ~/ 60000;
+  int uptimeMin() {
+    if (Platform.isWindows) return _tick() ~/ 60000;
+    try {
+      if (Platform.isLinux) return double.parse(File('/proc/uptime').readAsStringSync().split(' ').first) ~/ 60;
+      final b = RegExp(r'sec = (\d+)').firstMatch('${Process.runSync('sysctl', ['-n', 'kern.boottime']).stdout}');
+      if (b != null) return (DateTime.now().millisecondsSinceEpoch ~/ 1000 - int.parse(b[1]!)) ~/ 60;
+    } catch (_) {}
+    return 0;
+  }
 
   /// Equipo modesto: pocos núcleos o poca memoria (para activar el modo ligero por defecto).
   bool get lowSpec {
-    if (!Platform.isWindows) return Platform.numberOfProcessors <= 4;
     return Platform.numberOfProcessors <= 4 || ram().$2 <= 8 * 1024;
   }
 

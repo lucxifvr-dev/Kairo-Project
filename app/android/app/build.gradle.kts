@@ -38,6 +38,11 @@ android {
         versionName = flutter.versionName
     }
 
+    // Solo procesadores ARM (todos los móviles y TV box habituales): sin restos a medias para x86.
+    packaging {
+        jniLibs.excludes += listOf("lib/x86/**", "lib/x86_64/**")
+    }
+
     signingConfigs {
         create("release") {
             if (keyProps.isNotEmpty()) {

@@ -1,4 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="widget_desc">Encender la PC, detener todo y accesos rápidos de Kairo</string>
+    <string name="widget_mini_desc">Estado de la PC: un toque la enciende o abre un chat</string>
+    <string name="widget_media_desc">Música y pantalla de la PC: anterior, pausa, siguiente, silencio y bloquear</string>
+    <string name="sc_new_short">Nuevo chat</string>
+    <string name="sc_new_long">Nuevo chat con Kairo</string>
+    <string name="sc_wake_short">Encender PC</string>
+    <string name="sc_wake_long">Encender la PC</string>
+    <string name="sc_lock_short">Bloquear PC</string>
+    <string name="sc_lock_long">Bloquear la PC</string>
+    <string name="sc_panic_short">Detener todo</string>
+    <string name="sc_panic_long">Detener todo en la PC</string>
+    <string name="tile_lock">Bloquear PC</string>
+    <string name="tile_panic">Detener todo</string>
+    <string name="tile_wake">Encender PC</string>
+    <string name="tile_play">Música de la PC</string>
+    <string name="tile_ask">Hablar con Kairo</string>
 </resources>

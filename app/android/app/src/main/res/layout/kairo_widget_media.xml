@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:gravity="center" android:padding="8dp" android:background="@drawable/widget_bg">
+    <TextView android:id="@+id/wd_song" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center" android:singleLine="true" android:ellipsize="end" android:textSize="12sp"
+        android:textColor="#939DB1" android:paddingBottom="2dp" android:visibility="gone"/>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <TextView android:id="@+id/wd_prev" style="@style/KairoWidgetBtn" android:text="⏮" android:textSize="16sp" android:contentDescription="Anterior"/>
+        <TextView android:id="@+id/wd_play" style="@style/KairoWidgetBtn" android:text="⏯" android:textSize="16sp" android:textColor="#A9C3FF" android:contentDescription="Reproducir o pausar"/>
+        <TextView android:id="@+id/wd_next" style="@style/KairoWidgetBtn" android:text="⏭" android:textSize="16sp" android:contentDescription="Siguiente"/>
+        <TextView android:id="@+id/wd_mute" style="@style/KairoWidgetBtn" android:text="Silencio" android:contentDescription="Silenciar la PC"/>
+        <TextView android:id="@+id/wd_lock" style="@style/KairoWidgetBtn" android:text="Bloquear" android:contentDescription="Bloquear la PC"/>
+    </LinearLayout>
+</LinearLayout>

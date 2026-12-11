@@ -1,3 +1,4 @@
+import '../app_paths.dart';
 import 'dart:convert';
 import 'dart:io';
 import '../net/pairing.dart' show b64url, randomBytes;
@@ -22,7 +23,7 @@ class ChatStore {
 
   Future<void> load() async {
     if (_ready) return;
-    final base = Platform.environment['APPDATA'] ?? Directory.systemTemp.path;
+    final base = appDataBase;
     _d = Directory('$base${Platform.pathSeparator}Kairo${Platform.pathSeparator}chats');
     await _d.create(recursive: true);
     _ready = true;
@@ -34,8 +35,28 @@ class ChatStore {
   /// Se construye una vez y se mantiene al guardar o borrar: la lista ya no lee todos los archivos.
   Map<String, Map<String, Object?>>? _index;
 
+  /// Avisa de que la lista cambió (crear, borrar, renombrar, mensaje nuevo).
+  void Function()? onChanged;
+
   Map<String, Object?> _meta(Map<String, dynamic> c) =>
-      {'id': c['id'], 'title': c['title'], 'updated': c['updated'], 'pinned': c['pinned'] == true, 'archived': c['archived'] == true};
+      {'id': c['id'], 'title': c['title'], 'updated': c['updated'], 'pinned': c['pinned'] == true, 'archived': c['archived'] == true, ...lastOf(c)};
+
+  /// Lo último que pasó en un chat, en una línea: `last` (texto), `acts` (hubo acciones) y `n` (mensajes).
+  static Map<String, Object?> lastOf(Map<String, dynamic> c) {
+    final l = [for (final m in (c['messages'] as List? ?? const [])) m as Map];
+    final u = l.lastIndexWhere((m) => m['role'] == 'user');
+    final tail = u < 0 ? l : l.sublist(u + 1);
+    final acts = [for (final m in tail) if (m['role'] == 'action') '${m['text']}'];
+    final said = tail.where((m) => m['role'] == 'model').lastOrNull?['text'];
+    var t = acts.isNotEmpty && acts.length < 3 ? acts.map((a) => a.replaceFirst(RegExp(r'^[✓✗⚠⏳⏰]\s*'), '')).join(', ') : '${said ?? acts.lastOrNull ?? ''}';
+    t = t.replaceAll(RegExp(r'[*`#>|]|^\s*[-•]\s+', multiLine: true), '').replaceAll(RegExp(r'\s+'), ' ').trim();
+    // Textos cortos (o vacíos, en un chat recién creado): no hay nada que recortar.
+    final dot = t.length < 20 ? -1 : t.indexOf(RegExp(r'[.!?]\s'), 20);
+    if (dot > 0 && dot < 110) t = t.substring(0, dot + 1);
+    if (t.length > 110) t = '${t.substring(0, 109).trimRight()}…';
+    if (t.endsWith('.') && !t.endsWith('..')) t = t.substring(0, t.length - 1);
+    return {'last': t, 'acts': acts.isNotEmpty, 'n': l.length};
+  }
 
   /// Chats de incógnito: viven solo en memoria y desaparecen al cerrar Kairo.
   final _mem = <String, Map<String, dynamic>>{};
@@ -56,12 +77,14 @@ class ChatStore {
   Future<void> _put(Map<String, dynamic> c) async {
     if (c['incognito'] == true) {
       _mem[c['id'] as String] = c;
+      onChanged?.call();
       return;
     }
     final f = _f(c['id'] as String), tmp = File('${f.path}.tmp');
     await tmp.writeAsString(jsonEncode(c));
     await tmp.rename(f.path); // escritura atómica: un corte de luz no deja el chat a medias
     _index?[c['id'] as String] = _meta(c);
+    onChanged?.call();
   }
 
   Future<String> create({bool incognito = false}) async {
@@ -104,7 +127,8 @@ class ChatStore {
         (c['messages'] as List).add({'role': role, 'text': text, 'ts': _now()});
         if (role == 'user' && c['title'] == 'Chat nuevo' && c['renamed'] != true) {
           final t = text.replaceAll(RegExp(r'\s+'), ' ').trim();
-          c['title'] = t.length > 40 ? '${t.substring(0, 40)}…' : t;
+          // Un comando con barra (/vol 40, /sistema…) no da nombre al chat: se espera a un mensaje normal.
+          if (!t.startsWith('/') && t.isNotEmpty) c['title'] = t.length > 40 ? '${t.substring(0, 40)}…' : t;
         }
         c['updated'] = _now();
         await _put(c);
@@ -121,8 +145,12 @@ class ChatStore {
   /// Borra un chat (no afecta a los recuerdos).
   Future<bool> delete(String id) => _lock(() async {
         if (!validId(id)) return false;
-        if (_mem.remove(id) != null) return true;
+        if (_mem.remove(id) != null) {
+          onChanged?.call();
+          return true;
+        }
         _index?.remove(id);
+        onChanged?.call();
         final f = _f(id);
         if (!await f.exists()) return false;
         await f.delete();
@@ -136,7 +164,7 @@ class ChatStore {
       final full = await get('${c['id']}');
       if (full != null) all.add(full);
     }
-    final home = Platform.environment['USERPROFILE'] ?? _d.path;
+    final home = userHome;
     final dir = Directory('$home${Platform.pathSeparator}Documents${Platform.pathSeparator}Kairo');
     await dir.create(recursive: true);
     final n = DateTime.now();
@@ -162,7 +190,7 @@ class ChatStore {
     }
     final out = <Map<String, Object?>>[for (final v in idx.values) {...v}];
     for (final c in _mem.values) {
-      out.add({'id': c['id'], 'title': c['title'], 'updated': c['updated'], 'incognito': true});
+      out.add({'id': c['id'], 'title': c['title'], 'updated': c['updated'], 'incognito': true, ...lastOf(c)});
     }
     out.sort((a, b) {
       final p = (b['pinned'] == true ? 1 : 0) - (a['pinned'] == true ? 1 : 0);

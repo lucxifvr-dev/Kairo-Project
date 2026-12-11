@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import '../app_paths.dart';
+import 'stores.dart' show HostSettings;
 
 /// Copia automática diaria de los datos de Kairo en el PC (chats, memoria, dispositivos…).
 /// Guarda ZIP en %APPDATA%\Kairo\backups (las últimas 7). Las claves de las IAs no están en esa carpeta.
@@ -9,7 +11,7 @@ class BackupService {
   Timer? _t;
   bool _busy = false;
 
-  String get _dir => '${Platform.environment['APPDATA'] ?? Directory.systemTemp.path}${Platform.pathSeparator}Kairo';
+  String get _dir => '${appDataBase}${Platform.pathSeparator}Kairo';
 
   static const _script = r'''
 $ErrorActionPreference = 'Stop'
@@ -55,6 +57,7 @@ $name
 
   /// Hace una copia si hoy aún no existe.
   Future<void> maybeRun() async {
+    if (HostSettings.instance.values.value['autoBackup'] == false) return;
     try {
       if (await File('$_dir${Platform.pathSeparator}backups${Platform.pathSeparator}kairo_$_today.zip').exists()) return;
     } catch (_) {}

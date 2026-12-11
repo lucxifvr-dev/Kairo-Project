@@ -8,17 +8,22 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../ai/types.dart';
 import '../net/bridge.dart';
 import '../net/wake.dart';
+import '../prefs.dart';
 import 'app.dart';
 import 'chat.dart';
-import 'chatmenu.dart';
 import 'i18n.dart';
 import 'icons.dart';
 import 'guard.dart';
 import 'kit.dart';
-import 'panel.dart';
+import 'day.dart' show askText;
+import 'phone_ui.dart';
+import '../notify.dart';
+import '../net/arrive.dart';
 import 'remote.dart';
 import 'voice.dart';
 import 'settings.dart';
+import 'settings_extra.dart' show checkUpdate;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 // ─────────────── Vinculación ───────────────
 
@@ -31,15 +36,8 @@ class Welcome extends StatefulWidget {
 }
 
 class _WelcomeState extends State<Welcome> {
-  final tok = TextEditingController();
   bool busy = false;
   String? err;
-
-  @override
-  void dispose() {
-    tok.dispose();
-    super.dispose();
-  }
 
   Future<void> _pair(String t) async {
     setState(() {
@@ -58,61 +56,109 @@ class _WelcomeState extends State<Welcome> {
     });
   }
 
+  bool _cam = true;
+
+  Future<void> _manual() async {
+    final v = await askText(context, 'Código de la PC', hint: 'kro-XXXX-XXXX-…', ok: 'Vincular', max: 200);
+    if (v != null && v.isNotEmpty) await _pair(v);
+  }
+
   @override
   Widget build(BuildContext context) {
     final k = K.of(context);
     return Scaffold(
       body: SafeArea(
-        child: ListView(padding: const EdgeInsets.fromLTRB(22, 36, 22, 22), children: [
-          const Align(alignment: Alignment.centerLeft, child: KLogo(52, tile: true)),
-          const SizedBox(height: 26),
-          KText('// vincular dispositivo', style: mono(context, 12, col: k.accent)),
-          const SizedBox(height: 8),
-          KText('Conecta tu móvil\ncon tu PC.', style: display(context, 34)),
-          const SizedBox(height: 12),
-          KText('En la PC abre Kairo › Ajustes › Seguridad › «Nuevo código». El código dura 5 minutos y sirve una sola vez.',
-              style: dim(context, 14)),
-          const SizedBox(height: 24),
-          Btn('Escanear código QR', icon: KI.scan, kind: BtnKind.primary, wide: true, busy: busy, onTap: () async {
-            final v = await Navigator.of(context).push<String>(MaterialPageRoute(builder: (_) => const ScanPage(prefix: 'kro-')));
-            if (v != null) await _pair(v);
-          }),
-          const SizedBox(height: 18),
-          Row(children: [Expanded(child: Divider(color: k.line)), Padding(padding: const EdgeInsets.symmetric(horizontal: 10), child: KText('o', style: dim(context, 12))), Expanded(child: Divider(color: k.line))]),
-          const SizedBox(height: 18),
-          TextField(
-            controller: tok,
-            style: mono(context, 13, col: k.fg),
-            decoration: InputDecoration(hintText: tr('kro-XXXX-XXXX-…'), labelText: tr('Código manual')),
-          ),
-          const SizedBox(height: 10),
-          Btn('Vincular con código', kind: BtnKind.soft, wide: true, busy: busy, onTap: () {
-            if (tok.text.trim().isNotEmpty) _pair(tok.text);
-          }),
-          if (err != null) ...[
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 42, 24, 24),
+          child: Column(children: [
+            KText('Vincula tu PC', textAlign: TextAlign.center, style: display(context, 30)),
+            const SizedBox(height: 10),
+            KText('Abre Kairo en la PC y entra en Ajustes, Seguridad, Mostrar código.', textAlign: TextAlign.center, style: ts(16, c: k.mute)),
+            const Spacer(),
+            SizedBox(
+              width: 280,
+              height: 280,
+              child: Stack(children: [
+                const Positioned.fill(child: Glass(kind: GlassKind.bar, radius: 38)),
+                if (_cam && !busy)
+                  Positioned.fill(
+                    child: Padding(
+                      padding: const EdgeInsets.all(10),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(30),
+                        child: MobileScanner(
+                          errorBuilder: (_, __) => Center(child: Padding(padding: const EdgeInsets.all(40), child: KText('Sin permiso para la cámara: escribe el código a mano.', textAlign: TextAlign.center, style: ts(14, c: k.mute)))),
+                          onDetect: (c) {
+                            final v = c.barcodes.firstOrNull?.rawValue;
+                            if (v != null && !busy && v.toLowerCase().startsWith('kro-')) {
+                              HapticFeedback.mediumImpact();
+                              _pair(v);
+                            }
+                          },
+                        ),
+                      ),
+                    ),
+                  ),
+                if (busy) const Center(child: CircularProgressIndicator(strokeWidth: 2.5)),
+                const Positioned.fill(child: IgnorePointer(child: CustomPaint(painter: _Corners()))),
+                Positioned(left: 44, right: 44, top: 139, child: IgnorePointer(child: Container(height: 2, color: k.accent))),
+              ]),
+            ),
+            SizedBox(height: 74, child: Center(child: Text(err ?? '', textAlign: TextAlign.center, style: ts(14, c: k.bad)))),
+            const Spacer(),
+            Btn('Escribir el código a mano', wide: true, height: 52, size: 16.5, onTap: busy ? null : _manual),
             const SizedBox(height: 14),
-            Panel(color: k.accentSoft, border: k.accent.withValues(alpha: .4), pad: const EdgeInsets.all(12), child: Text(err!, style: body(context, 13))),
-          ],
-          const SizedBox(height: 28),
-          Section('Requisitos', [
-            SettingRow('Tailscale en ambos equipos', sub: 'Gratis. Misma cuenta en la PC y el móvil: crea una red privada cifrada entre ellos.', icon: KI.network),
-            SettingRow('Kairo abierto en la PC', sub: 'La PC es el anfitrión: ejecuta las acciones y guarda la memoria.', icon: KI.desktop),
+            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Btn('Qué necesito', small: true, onTap: () => showDialog<void>(
+                    context: context,
+                    builder: (ctx) => KDialog(
+                      title: const KText('Para vincularlos'),
+                      content: const KText('Kairo abierto en la PC, y Tailscale (gratis) en la PC y en el móvil con la misma cuenta. Tailscale crea una red privada entre los dos.'),
+                      actions: [Btn('Entendido', onTap: () => Navigator.pop(ctx))],
+                    ),
+                  )),
+              const SizedBox(width: 8),
+              Btn('Es una TV box', small: true, onTap: () {
+                setState(() => _cam = false);
+                widget.onBridge();
+              }),
+            ]),
           ]),
-          Section('Otro uso', [
-            SettingRow('Usar este dispositivo como puente',
-                sub: 'Para una TV box Android que se queda en casa: enciende la PC cuando estás fuera.',
-                icon: KI.router,
-                trailing: KIcon(KI.chevronRight, color: k.mute),
-                onTap: widget.onBridge),
-          ]),
-          const SizedBox(height: 12),
-          const Center(child: Signature()),
-          const SizedBox(height: 6),
-          Center(child: Text(copyright, style: mono(context, 9, col: k.mute))),
-        ]),
+        ),
       ),
     );
   }
+}
+
+/// Cuatro esquinas blancas para encuadrar el código.
+class _Corners extends CustomPainter {
+  const _Corners();
+  @override
+  void paint(Canvas c, Size s) {
+    final p = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 4
+      ..strokeCap = StrokeCap.butt;
+    const m = 32.0, l = 44.0, r = 18.0;
+    for (var i = 0; i < 4; i++) {
+      c.save();
+      c.translate(s.width / 2, s.height / 2);
+      c.rotate(i * 3.14159265 / 2);
+      c.translate(-s.width / 2, -s.height / 2);
+      c.drawPath(
+          Path()
+            ..moveTo(m, m + l)
+            ..lineTo(m, m + r)
+            ..arcToPoint(const Offset(m + r, m), radius: const Radius.circular(r))
+            ..lineTo(m + l, m),
+          p);
+      c.restore();
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Corners o) => false;
 }
 
 class ScanPage extends StatefulWidget {
@@ -146,13 +192,7 @@ class _ScanPageState extends State<ScanPage> {
               }
             },
           ),
-          Center(
-            child: Container(
-              width: 240,
-              height: 240,
-              decoration: BoxDecoration(border: Border.all(color: const Color(0xFFE5243B), width: 2.5), borderRadius: BorderRadius.circular(22)),
-            ),
-          ),
+          const Center(child: SizedBox(width: 280, height: 280, child: CustomPaint(painter: _Corners()))),
         ]),
       );
 }
@@ -168,17 +208,16 @@ class MobileHome extends StatefulWidget {
 
 class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
   Session get s => widget.s;
-  String q = '';
-  List<Map<String, dynamic>>? results;
-  Timer? _qt;
   StreamSubscription<String>? _n;
 
   @override
   void initState() {
     super.initState();
     s.addListener(_rb);
+    Prefs.instance.addListener(_rb);
     s.client.state.addListener(_rb);
     WidgetsBinding.instance.addObserver(this);
+    _ring = s.client.rings.listen((_) => Notifier.instance.ring());
     _n = s.notices.stream.listen((t) => mounted ? toast(context, t) : null);
     // Widget de la pantalla de inicio: botones y estado.
     _wsub = HomeWidget.widgetClicked.listen(_widget, onError: (Object _) {});
@@ -186,6 +225,14 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
       if (u != null) WidgetsBinding.instance.addPostFrameCallback((_) => _widget(u));
     }).catchError((Object _) => null);
     _pushWidget();
+    // Lo que suena en la PC, para el widget de música (cada 30 s mientras la app está abierta).
+    ArriveHome.instance.start(s.client); // encender la PC al llegar a casa (si está activado)
+    _songT = Timer.periodic(const Duration(seconds: 30), (_) {
+      unawaited(_pushSong());
+      if (_batTick++ % 10 == 0) unawaited(_pushBattery());
+    });
+    // Una vez al día: ¿hay un APK nuevo en GitHub? (sin descargar nada hasta que lo pidas)
+    Timer(const Duration(seconds: 20), () => unawaited(_autoUpdate()));
     // «Compartir con Kairo» desde otras apps.
     _share = ReceiveSharingIntent.instance.getMediaStream().listen(_shared, onError: (Object _) {});
     ReceiveSharingIntent.instance.getInitialMedia().then((l) {
@@ -194,9 +241,75 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
     });
   }
 
+  Future<void> _autoUpdate() async {
+    const st = FlutterSecureStorage();
+    final today = DateTime.now().toIso8601String().substring(0, 10);
+    try {
+      if (await st.read(key: 'k_upd_day') == today) return;
+      await st.write(key: 'k_upd_day', value: today);
+      final r = await checkUpdate(s, openNow: false);
+      if (!mounted || !r.startsWith('Nueva versión')) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(r),
+        duration: const Duration(seconds: 12),
+        action: SnackBarAction(label: 'Actualizar', onPressed: () async {
+          final m = await checkUpdate(s);
+          if (mounted) toast(context, m);
+        }),
+      ));
+    } catch (_) {}
+  }
+
   StreamSubscription<List<SharedMediaFile>>? _share;
   StreamSubscription<Uri?>? _wsub;
   String _wLast = '';
+
+  Timer? _songT;
+  StreamSubscription<void>? _ring;
+  int _batTick = 0;
+
+  /// Batería del móvil → PC (cada 5 min mientras hay conexión).
+  Future<void> _pushBattery() async {
+    if (!s.online) return;
+    try {
+      final b = await const MethodChannel('kairo/sys').invokeMapMethod<String, Object?>('battery');
+      if (b != null) await s.client.call('phone_status', {'battery': b['level'], 'charging': b['charging']});
+    } catch (_) {}
+  }
+  String _songLast = '';
+
+  Future<void> _pushSong() async {
+    var t = '';
+    if (s.online) {
+      try {
+        final p = await s.client.q('now_playing');
+        if (p['running'] == true && '${p['title'] ?? ''}'.isNotEmpty) {
+          t = '${p['playing'] == true ? '♪' : '⏸'} ${p['title']}${'${p['artist'] ?? ''}'.isEmpty ? '' : ' — ${p['artist']}'}';
+        }
+      } catch (_) {
+        return;
+      }
+    }
+    // CPU y RAM de la PC en el widget principal (junto al estado).
+    if (s.online) {
+      try {
+        final st = await s.client.q('sys_stats');
+        final used = ((st['ram_used_mb'] as num?) ?? 0) / 1024, total = ((st['ram_total_mb'] as num?) ?? 0) / 1024;
+        final line = 'PC conectada · CPU ${st['cpu_percent']} % · RAM ${used.toStringAsFixed(1)}/${total.round()} GB';
+        if (line != _wLast) {
+          _wLast = line;
+          await HomeWidget.saveWidgetData<String>('status', line);
+          await HomeWidget.updateWidget(androidName: 'KairoWidget');
+        }
+      } catch (_) {}
+    }
+    if (t == _songLast) return;
+    _songLast = t;
+    try {
+      await HomeWidget.saveWidgetData<String>('song', t);
+      await HomeWidget.updateWidget(androidName: 'KairoWidgetMedia');
+    } catch (_) {}
+  }
 
   Future<void> _pushWidget() async {
     final st = s.client.state.value;
@@ -205,7 +318,9 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
     _wLast = t;
     try {
       await HomeWidget.saveWidgetData<String>('status', t);
-      await HomeWidget.updateWidget(androidName: 'KairoWidget');
+      for (final w in const ['KairoWidget', 'KairoWidgetMini', 'KairoWidgetMedia']) {
+        await HomeWidget.updateWidget(androidName: w);
+      }
     } catch (_) {}
   }
 
@@ -226,7 +341,36 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
         final id = await s.newChat();
         if (id != null && mounted) _openChat(id);
       case 'panel':
-        if (mounted) await _push(context, Scaffold(appBar: _bar(context, 'Panel'), body: ControlPanel(s, compact: true)));
+        if (mounted) setState(() => tab = 1);
+      case 'voice':
+        if (mounted) await _push(context, CarModePage(s));
+      // Mosaicos, atajos y widgets: acciones libres del catálogo (las mismas que el panel).
+      case 'lock':
+        await _quick('lock_screen', const {}, 'PC bloqueada');
+      case 'mute':
+        await _quick('set_volume', const {'percent': 0}, 'PC en silencio');
+      case 'media':
+        final a = u.pathSegments.isEmpty ? '' : u.pathSegments.first;
+        if (const {'play_pause', 'next', 'previous'}.contains(a)) await _quick('media_control', {'action': a}, '✓');
+    }
+  }
+
+  Future<void> _quick(String name, Map<String, Object?> args, String okMsg) async {
+    if (!s.online) {
+      // Recién abierta la app, la conexión tarda un instante.
+      for (var i = 0; i < 12 && !s.online; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
+    }
+    if (!s.online) {
+      if (mounted) toast(context, 'La PC no está conectada');
+      return;
+    }
+    try {
+      final r = await s.client.q('action_run', {'name': name, 'args': args});
+      if (mounted) toast(context, r['ok'] == false ? '${r['message'] ?? 'No se pudo'}' : okMsg);
+    } catch (_) {
+      if (mounted) toast(context, 'No se pudo hacer en la PC');
     }
   }
 
@@ -260,6 +404,7 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
           Padding(padding: const EdgeInsets.fromLTRB(20, 18, 20, 6), child: KText('Compartido con Kairo', style: display(ctx, 18))),
           Padding(padding: const EdgeInsets.fromLTRB(20, 0, 20, 10), child: Text(t, maxLines: 3, overflow: TextOverflow.ellipsis, style: dim(ctx, 13))),
           if (url != null) SettingRow('Abrir en la PC', icon: KI.globe, onTap: () => Navigator.pop(ctx, 'open')),
+          if (url != null) SettingRow('Descargar en la PC', sub: 'Se guarda en Descargas/Kairo; no se abre solo', icon: KI.download, onTap: () => Navigator.pop(ctx, 'download')),
           SettingRow('Copiar en la PC', icon: KI.clip, onTap: () => Navigator.pop(ctx, 'copy')),
           SettingRow('Guardar como nota', icon: KI.note, onTap: () => Navigator.pop(ctx, 'note')),
           SettingRow('Preguntar a Kairo', icon: KI.sparkle, onTap: () => Navigator.pop(ctx, 'ask')),
@@ -271,8 +416,11 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
     try {
       switch (pick) {
         case 'open':
-          final id = await s.newChat();
-          if (id != null && mounted) await _push(context, MobileChatPage(s, id, autoSend: 'Abre esta web en la PC: $url'));
+          // Directo, sin pasar por la IA (no gasta tokens).
+          await _quick('open_url', {'url': url}, 'Abierto en la PC');
+        case 'download':
+          await s.client.q('download_url', {'url': url});
+          if (mounted) toast(context, 'Descargando en la PC… te aviso al terminar');
         case 'copy':
           await s.client.call('clip_set', {'text': t});
           if (mounted) toast(context, 'Copiado en la PC');
@@ -291,10 +439,12 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
   @override
   void dispose() {
     s.removeListener(_rb);
+    Prefs.instance.removeListener(_rb);
     s.client.state.removeListener(_rb);
     WidgetsBinding.instance.removeObserver(this);
     _n?.cancel();
-    _qt?.cancel();
+    _songT?.cancel();
+    _ring?.cancel();
     _share?.cancel();
     _wsub?.cancel();
     super.dispose();
@@ -319,7 +469,7 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
   /// Aprobación pedida desde la notificación: se confirma aquí (con huella si está activada).
   Future<void> _approve(String id, String summary) async {
     final live = ChatController.live.where((c) => '${c.confirm?['id']}' == id).firstOrNull;
-    if (!await confirmDialog(context, 'Permitir acción', summary.isEmpty ? '¿Permitir la acción pendiente?' : summary, ok: 'Permitir')) {
+    if (!await askSheet(context, title: summary.isEmpty ? '¿Permitir la acción pendiente?' : summary, text: 'Te lo pide Kairo en la PC', yes: Guard.instance.confirmAuth ? 'Permitir con la huella' : 'Permitir', no: 'No permitir')) {
       live != null ? live.answerConfirm(false) : s.client.confirmReply(id, false);
       return;
     }
@@ -330,271 +480,42 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
 
   void _openChat(String id) => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => MobileChatPage(s, id)));
 
-  void _search(String v) {
-    q = v;
-    _qt?.cancel();
-    if (v.trim().length < 2) {
-      setState(() => results = null);
-      return;
+  int tab = 0;
+
+  Future<void> _tab(int i) async {
+    // Ver la pantalla de la PC pide huella.
+    if (i == 2) {
+      if (!s.online) return toast(context, 'Enciende la PC para ver su pantalla');
+      if (!await Guard.instance.verify(context, 'Ver y usar la pantalla de la PC', force: true)) return;
     }
-    _qt = Timer(const Duration(milliseconds: 300), () async {
-      try {
-        final r = await s.client.chatSearch(v);
-        if (mounted && q == v) setState(() => results = r);
-      } catch (_) {}
-    });
+    if (mounted) setState(() => tab = i);
   }
 
   @override
   Widget build(BuildContext context) {
-    final k = K.of(context);
-    final st = s.client.state.value;
-    return Scaffold(
-      floatingActionButton: s.online
-          ? FloatingActionButton(
-              backgroundColor: k.accent,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              tooltip: 'Chat nuevo',
-              onPressed: () async {
-                final id = await s.newChat();
-                if (id != null) _openChat(id);
-              },
-              child: const KIcon(KI.compose),
-            )
-          : null,
-      body: SafeArea(
-        child: RefreshIndicator(
-          color: k.accent,
-          onRefresh: () async {
-            if (s.online) {
-              await s.refresh();
-            } else {
-              await s.client.connect();
-            }
-          },
-          child: CustomScrollView(slivers: [
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(18, 14, 10, 0),
-              sliver: SliverToBoxAdapter(
-                child: Row(children: [
-                  const KLogo(30, tile: true),
-                  const SizedBox(width: 10),
-                  KText('kairo', style: display(context, 22)),
-                  KText('_', style: display(context, 22, col: k.accent)),
-                  const Spacer(),
-                  IconB(KI.gauge, tip: 'Panel y mando', size: 40, onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                      builder: (_) => Scaffold(
-                            appBar: AppBar(backgroundColor: K.of(context).bg, surfaceTintColor: Colors.transparent, title: KText('Panel', style: display(context, 20))),
-                            body: ControlPanel(s, compact: true),
-                          )))),
-                  IconB(KI.sliders, tip: 'Ajustes', size: 40, onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => SettingsScreen(s)))),
-                ]),
-              ),
-            ),
-            SliverToBoxAdapter(child: Padding(padding: const EdgeInsets.fromLTRB(16, 14, 16, 0), child: _StatusCard(s, state: st))),
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
-                child: TextField(
-                  onChanged: _search,
-                  enabled: s.online,
-                  style: body(context, 14),
-                  decoration: InputDecoration(
-                    hintText: tr('Buscar en tus chats'),
-                    prefixIcon: KIcon(KI.search, size: 19, color: k.mute),
-                    contentPadding: const EdgeInsets.symmetric(vertical: 13),
-                  ),
-                ),
-              ),
-            ),
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(20, 10, 20, 6),
-              sliver: SliverToBoxAdapter(child: Text(results == null ? '// RECIENTES' : '// RESULTADOS', style: label(context))),
-            ),
-            ..._list(context, k),
-            const SliverToBoxAdapter(child: SizedBox(height: 90)),
-          ]),
-        ),
-      ),
-    );
-  }
-
-  List<Widget> _list(BuildContext context, K k) {
-    if (!s.online) {
-      return [
-        SliverToBoxAdapter(
-          child: Empty(KI.cloudOff, 'La PC no está conectada', sub: 'Tus chats viven en la PC. Mientras tanto puedes preguntar a la IA o dejar tareas en cola.'),
-        ),
-      ];
-    }
-    final r = results;
-    if (r != null) {
-      if (r.isEmpty) return [const SliverToBoxAdapter(child: Empty(KI.searchOff, 'Sin coincidencias'))];
-      return [SliverList.list(children: [for (final x in r) _tile(context, k, '${x['chatId']}', '${x['title']}', '${x['snippet']}')])];
-    }
-    if (s.chats.isEmpty) {
-      return [const SliverToBoxAdapter(child: Empty(KI.chat, 'Aún no hay chats', sub: 'Pulsa el botón rojo para empezar'))];
-    }
-    return [
-      SliverList.list(children: [
-        for (final c in s.chats) _tile(context, k, '${c['id']}', '${c['title']}', hhmm(c['updated'] as int?), deletable: true, c: c),
-        if (s.archivedCount > 0 || s.showArchived)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-            child: Btn(s.showArchived ? 'Volver a recientes' : 'Archivados (${s.archivedCount})',
-                icon: s.showArchived ? KI.arrowBack : KI.archive, kind: BtnKind.ghost, small: true, onTap: () => setState(() => s.showArchived = !s.showArchived)),
-          ),
-      ])
-    ];
-  }
-
-  Widget _tile(BuildContext context, K k, String id, String title, String sub, {bool deletable = false, Map<String, dynamic>? c}) {
-    final w = InkWell(
-      onTap: () => _openChat(id),
-      onLongPress: c == null ? null : () => showChatMenu(context, s, c),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-        child: Row(children: [
-          Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(color: k.s1, borderRadius: BorderRadius.circular(10), border: Border.all(color: k.line)),
-            child: KIcon(KI.chat, size: 16, color: k.dim),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(children: [
-                if (c?['pinned'] == true) Padding(padding: const EdgeInsets.only(right: 6), child: KIcon(KI.pin, size: 13, color: k.mute)),
-                if (c?['incognito'] == true) Padding(padding: const EdgeInsets.only(right: 6), child: KIcon(KI.incognito, size: 13, color: k.mute)),
-                Expanded(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: body(context, 15, w: FontWeight.w600))),
-              ]),
-              const SizedBox(height: 2),
-              Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: mono(context, 11, col: k.mute)),
-            ]),
-          ),
+    final on = s.online;
+    final page = switch (tab) {
+      1 when on => PhoneControls(s),
+      2 when on => RemoteScreen(s),
+      3 => PhoneMore(s),
+      _ => on ? PhoneDay(s) : PhoneOff(s),
+    };
+    return PopScope(
+      canPop: tab == 0,
+      onPopInvokedWithResult: (did, _) => did ? null : setState(() => tab = 0),
+      child: Scaffold(
+        resizeToAvoidBottomInset: tab != 2,
+        body: Stack(children: [
+          Positioned.fill(child: KSwitch(id: '$tab$on', align: Alignment.center, child: page)),
+          if (MediaQuery.viewInsetsOf(context).bottom == 0)
+            Positioned(left: 20, right: 20, bottom: 14 + MediaQuery.paddingOf(context).bottom, child: PhoneTabs(tab, _tab)),
         ]),
       ),
-    );
-    if (!deletable) return w;
-    return Dismissible(
-      key: ValueKey(id),
-      direction: DismissDirection.endToStart,
-      background: Container(
-        color: k.accentSoft,
-        alignment: Alignment.centerRight,
-        padding: const EdgeInsets.only(right: 24),
-        child: KIcon(KI.trash, color: k.accent),
-      ),
-      confirmDismiss: (_) => confirmDialog(context, 'Borrar chat', '«$title» se borrará de la PC. Los recuerdos no se tocan.', ok: 'Borrar', danger: true),
-      onDismissed: (_) async {
-        final ok = await s.deleteChat(id);
-        if (!ok && context.mounted) {
-          toast(context, 'No se pudo borrar');
-          await s.refresh();
-        }
-      },
-      child: w,
     );
   }
 }
 
 Future<void> _push(BuildContext c, Widget w) => Navigator.of(c).push(MaterialPageRoute<void>(builder: (_) => w));
-
-PreferredSizeWidget _bar(BuildContext c, String t) =>
-    AppBar(backgroundColor: K.of(c).bg, surfaceTintColor: Colors.transparent, title: Text(t, style: display(c, 18)));
-
-/// Tarjeta de estado: conexión, encendido remoto, cola y preguntas sin PC.
-class _StatusCard extends StatelessWidget {
-  const _StatusCard(this.s, {required this.state});
-  final Session s;
-  final String state;
-  @override
-  Widget build(BuildContext context) {
-    final k = K.of(context);
-    final (col, txt) = switch (state) {
-      'conectado' => (k.green, 'PC conectada'),
-      'conectando' || 'reconectando' => (k.amber, 'Conectando con la PC…'),
-      'rechazado' => (k.accent, 'La PC rechazó este móvil (revocado)'),
-      _ => (k.mute, 'PC apagada o sin conexión'),
-    };
-    return Panel(
-      pad: const EdgeInsets.fromLTRB(14, 12, 10, 12),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Dot(col),
-          const SizedBox(width: 10),
-          Expanded(child: Text(txt, style: body(context, 14, w: FontWeight.w600))),
-          if (state == 'conectado')
-            IconB(KI.halt, tip: 'Detener todo en la PC', color: k.accent, onTap: () async {
-              try {
-                await s.client.call('panic');
-                if (context.mounted) toast(context, 'Todo detenido en la PC');
-              } catch (_) {
-                if (context.mounted) toast(context, 'No se pudo enviar la orden');
-              }
-            })
-          else if (state != 'conectando')
-            IconB(KI.refresh, tip: 'Reintentar', onTap: s.client.connect),
-        ]),
-        if (state == 'conectado') ...[
-          const SizedBox(height: 10),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(children: [
-              for (final a in <(String, KIconData, Future<void> Function())>[
-                ('Panel', KI.gauge, () => _push(context, Scaffold(appBar: _bar(context, 'Panel'), body: ControlPanel(s, compact: true)))),
-                ('Pantalla', KI.desktop, () async {
-                  if (await Guard.instance.verify(context, 'Ver y controlar la pantalla de la PC', force: true) && context.mounted) {
-                    await _push(context, RemoteScreenPage(s));
-                  }
-                }),
-                ('Archivos', KI.folder, () => _push(context, TransferPage(s))),
-                ('Manos libres', KI.car, () => _push(context, CarModePage(s))),
-                ('AnyDesk', KI.remote, () async {
-                  final id = await s.newChat();
-                  if (id == null || !context.mounted) return;
-                  await _push(context, MobileChatPage(s, id, autoSend: 'Abre AnyDesk para que me conecte desde el móvil (usa anydesk_connect) y dime el ID.'));
-                }),
-              ])
-                Padding(padding: const EdgeInsets.only(right: 8), child: Btn(a.$1, icon: a.$2, small: true, onTap: a.$3)),
-            ]),
-          ),
-        ],
-        if (state != 'conectado') ...[
-          ValueListenableBuilder<String>(
-            valueListenable: s.client.wakeStatus,
-            builder: (_, w, __) => w.isEmpty ? const SizedBox(height: 6) : Padding(padding: const EdgeInsets.only(top: 6), child: Text(w, style: dim(context, 12.5))),
-          ),
-          ValueListenableBuilder<List<String>>(
-            valueListenable: s.client.queue,
-            builder: (_, q, __) => q.isEmpty
-                ? const SizedBox.shrink()
-                : Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: KText('${q.length} tarea(s) en cola: se enviarán al conectar', style: mono(context, 11, col: k.amber)),
-                  ),
-          ),
-          const SizedBox(height: 10),
-          Row(children: [
-            Expanded(
-              child: Btn('Encender PC', icon: KI.power, kind: BtnKind.primary, wide: true, small: true, onTap: () async {
-                final ok = await s.client.wake();
-                if (context.mounted && !ok) toast(context, s.client.wakeStatus.value);
-              }),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Btn('Preguntar a la IA', icon: KI.sparkle, wide: true, small: true,
-                  onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => OfflineChatPage(s)))),
-            ),
-          ]),
-        ],
-      ]),
-    );
-  }
-}
 
 // ─────────────── Chat ───────────────
 
@@ -636,23 +557,56 @@ class _MobileChatPageState extends State<MobileChatPage> {
   @override
   Widget build(BuildContext context) {
     final k = K.of(context);
-    final on = widget.s.online;
+    final on = widget.s.online, p = ctl.confirm;
+    final items = p == null ? const <Map>[] : [for (final x in (p['items'] as List? ?? const [])) x as Map];
     return Scaffold(
-      appBar: AppBar(
-        backgroundColor: k.bg,
-        surfaceTintColor: Colors.transparent,
-        titleSpacing: 0,
-        shape: Border(bottom: BorderSide(color: k.line)),
-        title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(ctl.title.isEmpty ? 'Chat' : ctl.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: display(context, 16, w: FontWeight.w500)),
-          Row(children: [
-            Dot(on ? k.green : k.mute, size: 6),
-            const SizedBox(width: 6),
-            Text(on ? (ctl.busy ? 'Kairo está trabajando…' : 'PC conectada') : 'Sin conexión', style: dim(context, 11.5)),
+      body: Stack(children: [
+        SafeArea(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 12, 24, 8),
+              child: Row(children: [
+                IconB(KI.arrowBack, tip: 'Volver', size: 40, iconSize: 20, fill: true, onTap: () => Navigator.pop(context)),
+                const SizedBox(width: 14),
+                Expanded(child: Text(tr(!on ? tr('Sin conexión con la PC') : ctl.busy ? tr('Trabajando en tu PC') : ''), style: ts(14, c: k.mute))),
+              ]),
+            ),
+            Expanded(child: ChatView(ctl, enabled: on)),
           ]),
-        ]),
-      ),
-      body: SafeArea(top: false, child: ChatView(ctl, compact: true, enabled: on)),
+        ),
+        if (p != null) ...[
+          const Positioned.fill(child: ColoredBox(color: Color(0x8C020408))),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: Appear(
+              dy: 60,
+              child: Builder(builder: (context) {
+                final (yes, no, hint) = confirmWords(p);
+                final f = Guard.instance.confirmAuth;
+                return AskSheet(
+                  title: '${p['summary']}',
+                  text: hint,
+                  yes: f ? '$yes con la huella' : yes,
+                  no: no,
+                  finger: f,
+                  extra: items.isEmpty
+                      ? null
+                      : Padding(
+                          padding: const EdgeInsets.only(top: 14),
+                          child: Text(tr([for (final x in items) '${x['name']}', if (((p['more'] as num?) ?? 0) > 0) 'y ${p['more']} más'].join('\n')), textAlign: TextAlign.center, maxLines: 7, overflow: TextOverflow.ellipsis, style: ts(14.5, c: k.ink2, h: 1.6)),
+                        ),
+                  onNo: () => ctl.answerConfirm(false),
+                  onYes: () async {
+                    if (await Guard.instance.verify(context, 'Aprobar: ${p['summary']}')) ctl.answerConfirm(true);
+                  },
+                );
+              }),
+            ),
+          ),
+        ],
+      ]),
     );
   }
 }
@@ -749,62 +703,36 @@ class _OfflineChatPageState extends State<OfflineChatPage> {
   @override
   Widget build(BuildContext context) {
     final k = K.of(context);
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: k.bg,
-        surfaceTintColor: Colors.transparent,
-        shape: Border(bottom: BorderSide(color: k.line)),
-        title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          KText('Modo sin PC', style: display(context, 16, w: FontWeight.w500)),
-          Text(provider.isEmpty ? 'Solo preguntas · nada se ejecuta' : 'Respondiendo: $provider', style: dim(context, 11.5)),
-        ]),
-      ),
-      body: SafeArea(
-        top: false,
-        child: Column(children: [
-          Expanded(
-            child: msgs.isEmpty && !busy
-                ? const Empty(KI.sparkle, 'Pregunta lo que quieras',
-                    sub: 'Escribe «enciende la PC y luego …» para dejar una tarea en cola y encenderla.')
-                : ListView(controller: scroll, padding: const EdgeInsets.all(16), children: [
-                    for (final m in msgs) _bubble(context, k, m.text, m.role == 'user'),
-                    if (live.isNotEmpty) _bubble(context, k, '$live ▍', false),
-                    if (busy && live.isEmpty) Padding(padding: const EdgeInsets.all(8), child: KText('Pensando…', style: dim(context, 12.5))),
-                    if (err != null) Text(err!, style: body(context, 13, col: k.accent)),
-                  ]),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
-            child: Row(children: [
-              Expanded(
-                child: TextField(
-                  controller: ctl,
-                  minLines: 1,
-                  maxLines: 5,
-                  style: body(context, 14.5),
-                  decoration: InputDecoration(hintText: tr('Pregunta algo…')),
-                  onSubmitted: (_) => _send(),
-                ),
-              ),
-              const SizedBox(width: 8),
-              IconB(KI.arrowUp, tip: 'Enviar', size: 44, color: k.accent, onTap: busy ? null : _send),
-            ]),
-          ),
-        ]),
-      ),
+    Widget line(String t, bool me) => Padding(
+          padding: EdgeInsets.only(top: me ? 22 : 0, bottom: 12),
+          child: me ? Text(t, style: t.length < 120 ? display(context, 26) : ts(17, w: FontWeight.w600, c: k.fg)) : RichBody(t, color: k.fg, size: 16.5),
+        );
+    return phonePage(
+      context,
+      'Preguntar a la IA',
+      scroll: false,
+      Column(children: [
+        Expanded(
+          child: msgs.isEmpty && !busy
+              ? const Empty(KI.chat, 'Con la PC apagada solo puedo responder', sub: 'Escribe «enciende la PC y luego…» y se lo dejo dicho')
+              : ListView(controller: scroll, padding: const EdgeInsets.fromLTRB(24, 0, 24, 16), children: [
+                  for (final m in msgs) line(m.text, m.role == 'user'),
+                  if (live.isNotEmpty) line('$live ▍', false),
+                  if (busy && live.isEmpty) KText('Pensando', style: ts(15, c: k.mute)),
+                  if (err != null) Text(err!, style: ts(14.5, c: k.bad)),
+                  if (!busy && provider.isNotEmpty && msgs.isNotEmpty) Text(provider, style: ts(12, c: k.mute)),
+                ]),
+        ),
+        Padding(
+          padding: EdgeInsets.fromLTRB(16, 4, 16, 14 + MediaQuery.paddingOf(context).bottom),
+          child: Composer(controller: ctl, height: 60, busy: busy, hint: 'Pregunta algo', onSend: (t) {
+            ctl.text = t;
+            _send();
+          }),
+        ),
+      ]),
     );
   }
-
-  Widget _bubble(BuildContext context, K k, String t, bool me) => Align(
-        alignment: me ? Alignment.centerRight : Alignment.centerLeft,
-        child: Container(
-          margin: const EdgeInsets.only(bottom: 10),
-          constraints: const BoxConstraints(maxWidth: 320),
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
-          decoration: BoxDecoration(color: me ? k.s2 : Colors.transparent, borderRadius: BorderRadius.circular(14), border: me ? Border.all(color: k.line) : null),
-          child: me ? Text(t, style: body(context, 14.5)) : RichBody(t, color: k.fg),
-        ),
-      );
 }
 
 // ─────────────── Modo puente (TV box) ───────────────
@@ -828,9 +756,9 @@ class BridgePage extends StatelessWidget {
                 ValueListenableBuilder<bool>(
                   valueListenable: b.running,
                   builder: (_, on, __) => Row(children: [
-                    Dot(on ? k.green : k.accent),
+                    Dot(on ? k.accent : k.bad),
                     const SizedBox(width: 8),
-                    Text(on ? 'Activo · esperando órdenes de encendido' : 'Detenido (¿Tailscale activo?)', style: dim(context, 13)),
+                    Text(tr(on ? 'Esperando para encender la PC' : 'Parado. ¿Está abierto Tailscale?'), style: dim(context, 13)),
                   ]),
                 ),
               ]),
@@ -846,7 +774,7 @@ class BridgePage extends StatelessWidget {
                   })
                 : Panel(
                     child: Column(children: [
-                      KText('Escanea este código desde el móvil:\nKairo › Ajustes › Encendido › Puente', textAlign: TextAlign.center, style: dim(context, 13)),
+                      KText('Escanea este código desde el móvil:\nAjustes, Encender la PC, Escanear', textAlign: TextAlign.center, style: dim(context, 13)),
                       const SizedBox(height: 14),
                       Container(color: Colors.white, padding: const EdgeInsets.all(10), child: QrImageView(data: code, size: 210)),
                       const SizedBox(height: 10),
@@ -865,7 +793,7 @@ class BridgePage extends StatelessWidget {
               valueListenable: b.log,
               builder: (_, l, __) => Padding(
                 padding: const EdgeInsets.symmetric(vertical: 10),
-                child: Text(l.isEmpty ? 'Sin actividad' : l.reversed.take(12).join('\n'), style: mono(context, 11)),
+                child: Text(tr(l.isEmpty ? 'Sin actividad' : l.reversed.take(12).join('\n')), style: mono(context, 11)),
               ),
             ),
           ]),
@@ -883,3 +811,5 @@ class BridgePage extends StatelessWidget {
     );
   }
 }
+
+

@@ -2,10 +2,11 @@ part of 'host.dart';
 
 /// Tipos de mensaje añadidos en 1.1 (todos requieren dispositivo autenticado).
 const _extTypes = {
-  'chat_meta', 'chat_new2', 'note_list', 'note_add', 'note_del', 'recipe_list', 'recipe_save', 'recipe_del', 'recipe_run',
-  'settings_get', 'settings_set', 'timer_list', 'timer_cancel', 'sessions', 'sys_stats', 'net_status', 'analytics',
+  'chat_meta', 'chat_new2', 'note_list', 'note_add', 'note_del', 'task_list', 'task_add', 'task_done', 'task_del', 'recipe_list', 'recipe_save', 'recipe_del', 'recipe_run',
+  'settings_get', 'settings_set', 'timer_list', 'timer_cancel', 'sessions', 'sessions_clear', 'daily_get', 'sys_stats', 'net_status', 'now_playing', 'lyrics', 'rules_list', 'rules_save', 'rules_delete', 'log_repeat', 'md_export', 'slide', 'phone_status', 'find_phone', 'images_to_pdf', 'open_received', 'analytics',
   'mem_suggest_list', 'mem_suggest_answer', 'ai_last', 'ai_compare', 'action_run',
-  'stats_personal', 'clip_set', 'clip_get', 'file_put', 'file_list', 'file_get', 'screen_view', 'input', 'spotify_status', 'spotify_connect', 'spotify_disconnect',
+  'day_get', 'undo', 'power', 'pc_extra',
+  'stats_personal', 'clip_set', 'clip_get', 'clip_history', 'screenshot', 'file_put', 'file_list', 'file_get', 'screen_view', 'input', 'spotify_status', 'spotify_connect', 'spotify_disconnect',
 };
 
 int _lastShot = 0;
@@ -18,6 +19,12 @@ final _uploads = <String, ({File tmp, int next, String name})>{};
 const _directActions = {
   'set_volume', 'get_volume', 'media_control', 'get_system_stats', 'get_network_status', 'list_audio_outputs',
   'set_audio_output', 'list_hung_apps', 'set_brightness', 'open_night_light', 'set_power_plan', 'get_weather',
+  'open_url', // abrir en la PC un enlace compartido desde el móvil
+  'focus_mode', // modo concentración desde el panel
+  'list_app_volumes', 'set_app_volume', // mezclador por programa en el panel
+  'play_similar', // «algo parecido» desde la tarjeta de música
+  'list_microphones', 'set_microphone', 'sleep_timer', 'cancel_shutdown', 'monitor_off', // tarjetas de Controles
+  'lock_screen', // bloquear solo protege: se permite desde atajos y mosaicos del móvil
 };
 
 extension _HostExt on HostServer {
@@ -36,6 +43,20 @@ extension _HostExt on HostServer {
               pinned: p['pinned'] is bool ? p['pinned'] as bool : null,
               archived: p['archived'] is bool ? p['archived'] as bool : null);
           if (!ok) throw StateError('bad');
+        case 'task_list':
+          await hub.tasks.load();
+          out = {'tasks': hub.tasks.items.value};
+        case 'task_add':
+          final t = '${p['text'] ?? ''}'.trim();
+          if (t.isEmpty || t.length > 300) throw StateError('bad');
+          final w = '${p['when'] ?? ''}'.trim();
+          final due = parseWhen(w);
+          if (w.isNotEmpty && due == null) throw StateError('bad_when');
+          await hub.tasks.add({'text': t, 'done': false, if (due != null) 'due': due.millisecondsSinceEpoch});
+        case 'task_done':
+          await hub.tasks.update('${p['id']}', {'done': p['done'] != false, 'doneTs': DateTime.now().millisecondsSinceEpoch});
+        case 'task_del':
+          await hub.tasks.remove('${p['id']}');
         case 'note_list':
           await hub.notes.load();
           out = {'notes': hub.notes.items.value};
@@ -72,10 +93,83 @@ extension _HostExt on HostServer {
         case 'sessions':
           await hub.sessions.load();
           out = {'sessions': hub.sessions.items.value.reversed.take(100).toList()};
+        case 'sessions_clear':
+          // Solo desde la propia PC: un móvil no puede borrar el rastro de sus conexiones.
+          if (!_isLocal(ws)) throw StateError('local_only');
+          await hub.sessions.clear();
+        case 'day_get':
+          out = await _dayGet();
+        case 'undo':
+          // Pulsar «Deshacer» ya es la confirmación.
+          out = (await Actions.run('undo_last', {})).toJson();
+        case 'power':
+          // Botones de Energía: la app ya preguntó (en el móvil, con huella). Nunca lo lanza la IA por aquí.
+          final a = '${p['action']}';
+          if (p['confirmed'] != true || !const {'shutdown', 'restart', 'sleep'}.contains(a)) throw StateError('not_allowed');
+          final r = await Actions.run('power_action', {'action': a});
+          await actionLog.add({
+            'ts': DateTime.now().millisecondsSinceEpoch, 'chatId': '', 'action': 'power_action', 'args': Actions.describe('power_action', {'action': a}),
+            'level': 'confirm', 'decision': 'approved', 'ok': r.ok, 'message': r.label, 'device': _auth[ws]?.name ?? '',
+          });
+          out = r.toJson();
+        case 'pc_extra':
+          if (p['night'] is bool) await setNightLight(p['night'] as bool);
+          out = await pcExtra();
+        case 'daily_get':
+          out = await _dailyGet();
         case 'sys_stats':
           // Sondeo del panel: lectura directa de Windows (sin PowerShell). La lista de programas solo bajo petición.
           out = await SysInfo.instance.snapshot();
           if (p['top'] == true) out = (await Actions.run('get_system_stats', {})).toJson();
+          out = {...out, 'device': Hardware.kind.name};
+        case 'slide' || 'phone_status' || 'find_phone' || 'images_to_pdf' || 'open_received':
+          out = await _phoneMsg(ws, m.type, p);
+        case 'log_repeat':
+          // Repetir una acción del Registro. Solo desde esta PC (pulsar el botón es la confirmación);
+          // las acciones bloqueadas nunca se repiten.
+          if (!_isLocal(ws)) throw StateError('local_only');
+          final ts = (p['ts'] as num?)?.toInt();
+          final e = actionLog.last(200).where((x) => x['ts'] == ts).firstOrNull;
+          final raw = e?['raw'];
+          final name = '${e?['action']}';
+          if (e == null || raw is! Map || Actions.riskOf(name) == null) throw StateError('cannot_repeat');
+          final args = Map<String, dynamic>.from(raw);
+          final r = await Actions.run(name, args);
+          await actionLog.add({
+            'ts': DateTime.now().millisecondsSinceEpoch, 'chatId': '', 'action': name, 'args': Actions.describe(name, args), 'raw': args,
+            'level': Actions.riskOf(name)!.name, 'decision': 'direct', 'ok': r.ok, 'message': r.label, 'device': 'Esta PC',
+          });
+          out = r.toJson();
+        case 'md_export':
+          // Exporta un chat a Markdown en Documentos/Kairo/Chats (solo en esta PC).
+          final c = await chats.get('${p['chatId']}');
+          if (c == null) throw StateError('bad');
+          final s = Platform.pathSeparator;
+          final dir = Directory('$userHome${s}Documents${s}Kairo${s}Chats')..createSync(recursive: true);
+          final title = '${c['title'] ?? 'Chat'}'.replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1F]'), '_').trim();
+          final md = StringBuffer('# ${c['title'] ?? 'Chat'}\n\n');
+          for (final m in (c['messages'] as List? ?? const [])) {
+            final r = '${(m as Map)['role']}';
+            final when = m['ts'] is int ? DateTime.fromMillisecondsSinceEpoch(m['ts'] as int).toString().substring(0, 16) : '';
+            md.writeln(r == 'user' ? '**Tú** · $when\n' : r == 'action' ? '> ${m['text']}\n' : '**Kairo** · $when\n');
+            if (r != 'action') md.writeln('${m['text']}\n');
+          }
+          final f = File('${dir.path}$s${title.isEmpty ? 'Chat' : (title.length > 60 ? title.substring(0, 60) : title)}.md');
+          await f.writeAsString(md.toString());
+          out = {'path': f.path};
+        case 'rules_list':
+          await rules.load();
+          out = {'rules': rules.items.value, 'triggers': ruleTriggers, 'thens': ruleThens};
+        case 'rules_save':
+          await rules.load();
+          out = {'rule': await rules.save(Map<String, dynamic>.from(p['rule'] as Map))};
+        case 'rules_delete':
+          await rules.remove('${p['id']}');
+        case 'lyrics':
+          final l = await Actions.lyrics('${p['artist'] ?? ''}', '${p['title'] ?? ''}');
+          out = {'lyrics': l ?? ''};
+        case 'now_playing':
+          out = await _nowPlayingAny();
         case 'net_status':
           out = (await Actions.run('get_network_status', {})).toJson();
         case 'analytics':
@@ -93,6 +187,8 @@ extension _HostExt on HostServer {
           out = {'answers': await _compare('${p['text'] ?? ''}')};
         case 'stats_personal':
           out = await _personalStats();
+        case 'download_url':
+          out = await _download(Map<String, dynamic>.from(p));
         case 'clip_set':
           final t = '${p['text'] ?? ''}';
           if (t.isEmpty || t.length > 5000) throw StateError('bad');
@@ -105,6 +201,23 @@ extension _HostExt on HostServer {
           unawaited(actionLog.add({
             'ts': DateTime.now().millisecondsSinceEpoch, 'chatId': '', 'action': 'clip_get', 'args': 'Portapapeles enviado al móvil',
             'level': 'confirm', 'decision': 'approved', 'ok': true, 'message': 'Portapapeles leído (${t.length} caracteres)', 'device': _auth[ws]?.name ?? '',
+          }));
+        case 'clip_history':
+          // Igual de delicado que leer el portapapeles: el móvil pide huella/PIN antes.
+          out = {'items': clipHistory.take(20).toList()};
+          unawaited(actionLog.add({
+            'ts': DateTime.now().millisecondsSinceEpoch, 'chatId': '', 'action': 'clip_history', 'args': 'Historial del portapapeles enviado al móvil',
+            'level': 'confirm', 'decision': 'approved', 'ok': true, 'message': '${clipHistory.length} elementos', 'device': _auth[ws]?.name ?? '',
+          }));
+        case 'screenshot':
+          // Captura completa de la pantalla para el móvil (se apunta en el Registro).
+          if (!Platform.isWindows) throw StateError('windows_only');
+          final shot = await RemoteInput.instance.screen(width: 1600);
+          if (shot == null) throw StateError('capture_failed');
+          out = {'image': shot};
+          unawaited(actionLog.add({
+            'ts': DateTime.now().millisecondsSinceEpoch, 'chatId': '', 'action': 'screenshot', 'args': 'Captura enviada al móvil',
+            'level': 'confirm', 'decision': 'approved', 'ok': true, 'message': 'Captura de pantalla enviada', 'device': _auth[ws]?.name ?? '',
           }));
         case 'file_put':
           out = await _filePut(p);
@@ -122,12 +235,13 @@ extension _HostExt on HostServer {
           try {
             await raf.setPosition(off);
             final chunk = await raf.read(256 * 1024);
-            out = {'size': len, 'offset': off, 'data': base64Encode(chunk), 'name': path.split('\\').last};
+            out = {'size': len, 'offset': off, 'data': base64Encode(chunk), 'name': path.split(RegExp(r'[\\/]')).last};
           } finally {
             await raf.close();
           }
         case 'screen_view':
           if (!st.get<bool>('remoteInput')) throw StateError('remote_off');
+          if (!Platform.isWindows) throw StateError('windows_only');
           final w = ((p['width'] as num?)?.toInt() ?? 960).clamp(320, 1600);
           final img = await RemoteInput.instance.screen(width: w);
           if (img == null) throw StateError('capture_failed');
@@ -137,6 +251,7 @@ extension _HostExt on HostServer {
           _lastShot = h;
         case 'input':
           if (!st.get<bool>('remoteInput')) throw StateError('remote_off');
+          if (!Platform.isWindows) throw StateError('windows_only');
           final ri = RemoteInput.instance;
           switch ('${p['kind']}') {
             case 'move':
@@ -164,7 +279,9 @@ extension _HostExt on HostServer {
           if (!_directActions.contains(n)) throw StateError('not_allowed');
           final args = p['args'] is Map ? Map<String, dynamic>.from(p['args'] as Map) : <String, dynamic>{};
           final r = await Actions.run(n, args);
-          await actionLog.add({
+          // Las lecturas automáticas (panel y mando del móvil) no ensucian el Registro: solo lo que cambia algo.
+          const reads = {'get_volume', 'list_audio_outputs', 'list_app_volumes', 'get_system_stats', 'get_network_status', 'list_hung_apps', 'get_weather', 'list_microphones'};
+          if (!reads.contains(n)) await actionLog.add({
             'ts': DateTime.now().millisecondsSinceEpoch, 'chatId': '', 'action': n, 'args': Actions.describe(n, args),
             'level': 'free', 'decision': 'direct', 'ok': r.ok, 'message': r.label, 'device': _auth[ws]?.name ?? '',
           });
@@ -176,7 +293,7 @@ extension _HostExt on HostServer {
     }
   }
 
-  bool _isLocal(WebSocket ws) => _auth[ws]?.name == 'Esta PC';
+  bool _isLocal(WebSocket ws) => _localId.isNotEmpty && _auth[ws]?.id == _localId;
 
   /// Recibe un archivo del móvil por trozos (máx. 100 MB) y lo guarda en Descargas\Kairo.
   Future<Map<String, Object?>> _filePut(Map<String, Object?> p) async {
@@ -189,10 +306,16 @@ extension _HostExt on HostServer {
       var name = '${p['name'] ?? 'archivo'}'.replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1F]'), '_').trim();
       if (name.isEmpty || name.startsWith('.')) name = 'archivo$name';
       if (name.length > 120) name = name.substring(name.length - 120);
-      final dir = Directory('${Platform.environment['USERPROFILE']}\\Downloads\\Kairo');
+      final s = Platform.pathSeparator;
+      final dir = Directory('$userHome${s}Downloads${s}Kairo');
       await dir.create(recursive: true);
-      final tmp = File('${dir.path}\\.$up.part');
+      final tmp = File('${dir.path}$s.$up.part');
       await tmp.writeAsBytes(const []);
+      if (_uploads.length >= 20) {
+        // Subidas que se quedaron a medias: se tira la más antigua.
+        final old = _uploads.remove(_uploads.keys.first);
+        unawaited(old!.tmp.delete().then((_) {}, onError: (Object _) {}));
+      }
       cur = (tmp: tmp, next: 0, name: name);
     }
     if (cur == null || cur.next != idx) throw StateError('out_of_order');
@@ -201,13 +324,15 @@ extension _HostExt on HostServer {
     if (idx < total - 1) return {'next': idx + 1};
     _uploads.remove(up);
     final dir = cur.tmp.parent.path;
-    var dest = '$dir\\${cur.name}';
+    final s = Platform.pathSeparator;
+    var dest = '$dir$s${cur.name}';
     final dot = cur.name.lastIndexOf('.');
     for (var i = 1; await File(dest).exists(); i++) {
-      dest = dot > 0 ? '$dir\\${cur.name.substring(0, dot)} ($i)${cur.name.substring(dot)}' : '$dir\\${cur.name} ($i)';
+      dest = dot > 0 ? '$dir$s${cur.name.substring(0, dot)} ($i)${cur.name.substring(dot)}' : '$dir$s${cur.name} ($i)';
     }
     await cur.tmp.rename(dest);
-    _notice('📥 Archivo recibido del móvil: ${dest.split('\\').last} (Descargas\\Kairo)');
+    await markFromWeb(dest);
+    _notice('📥 Archivo recibido del móvil: ${dest.split(s).last} (Descargas/Kairo)');
     return {'done': true, 'path': dest};
   }
 
@@ -337,8 +462,9 @@ extension _HostExt on HostServer {
       case 'colgadas':
         out = await act('list_hung_apps', {});
       case 'mañana' || 'manana' || 'resumen':
-        final cid = await _morning(force: true);
-        out = cid == null ? '✗ No se pudo preparar el resumen' : '✓ Resumen de la mañana en marcha: ábrelo en «☀ Resumen de la mañana»';
+        final d = await _dailyGet();
+        final pend = (d['tasks'] as List).where((t) => (t as Map)['done'] != true).length;
+        out = '✓ ${['${d['weather']}', '${d['pc']}', '$pend tareas pendientes hoy'].where((x) => x.isNotEmpty).join(' · ')}';
       case 'receta' || 'modo':
         out = await _runRecipe(arg);
       case 'ayuda' || 'help':
@@ -398,26 +524,6 @@ extension _HostExt on HostServer {
     };
   }
 
-  /// Resumen de la mañana: una vez al día, en un chat propio, usando herramientas reales.
-  Future<String?> _morning({bool force = false}) async {
-    final st = HostSettings.instance;
-    final today = DateTime.now().toIso8601String().substring(0, 10);
-    if (!force && (!st.get<bool>('morning') || st.get<String>('morningDay') == today)) return null;
-    await st.set('morningDay', today);
-    final cid = await chats.create();
-    await chats.setMeta(cid, title: '☀ Resumen de la mañana');
-    final tasks = schedule.tasks.value.where((t) => t['enabled'] == true).map((t) => '${t['time']} ${t['text']}').join('; ');
-    final ws = await _sinkWs();
-    await _chatSend(ws, Envelope('chat_send', payload: {
-      'chatId': cid,
-      'text': 'Dame mi resumen de la mañana. Usa get_time, get_weather, get_system_stats y list_notes. '
-          '${tasks.isEmpty ? 'No tengo tareas programadas.' : 'Mis tareas programadas: $tasks.'} '
-          'Formato: saludo corto, hora, clima, estado del PC, notas pendientes y tareas de hoy, en una lista breve.',
-    }));
-    _notice('☀ Tu resumen de la mañana está listo');
-    return cid;
-  }
-
   /// Registro de sesiones y alerta de intentos fallidos.
   void _session(String kind, WebSocket? ws, {String device = '', String code = ''}) {
     unawaited(Hub.instance.sessions.add({'kind': kind, 'device': device, 'code': code}));
@@ -437,7 +543,9 @@ extension _HostExt on HostServer {
     final c = await chats.get(id);
     if (c == null || c['incognito'] == true) return;
     final users = [for (final x in c['messages'] as List) if (x['role'] == 'user') '${x['text']}'];
-    if (users.length < 3) return;
+    // Cuesta una petición a la IA: solo una vez por chat (al sexto mensaje) y una al día. Antes era tras CADA mensaje.
+    if (users.length != 6 || st.get<String>('memAskDay') == today) return;
+    await st.set('memAskDay', today);
     final known = memory.facts.map((f) => '- ${f['text']}').join('\n');
     final b = StringBuffer();
     await for (final e in chain.round([
@@ -452,4 +560,66 @@ extension _HostExt on HostServer {
     await hub.suggestions.add({'text': t, 'day': today, 'chatId': id});
     _notice('💡 Kairo sugiere recordar: «$t» (acéptalo en Ajustes › Memoria)');
   }
+}
+
+
+/// Lo que suena ahora en Spotify, leído del título de su ventana («Artista - Canción»). Gratis y sin la API
+/// (funciona con cuenta Free). Si Spotify está en pausa el título es solo «Spotify …».
+Future<Map<String, Object?>> _nowPlaying() async {
+  if (!Platform.isWindows) return {'running': false};
+  try {
+    final r = await Process.run('powershell', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      r"[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-Process Spotify -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | Select-Object -First 1).MainWindowTitle",
+    ], stdoutEncoding: utf8).timeout(const Duration(seconds: 8));
+    final t = '${r.stdout}'.trim();
+    if (t.isEmpty) {
+      final any = await Process.run('tasklist', ['/FI', 'IMAGENAME eq Spotify.exe', '/NH']);
+      return {'running': '${any.stdout}'.toLowerCase().contains('spotify.exe'), 'playing': false};
+    }
+    final i = t.indexOf(' - ');
+    if (t.toLowerCase().startsWith('spotify') || i < 0) return {'running': true, 'playing': false};
+    final artist = t.substring(0, i).trim(), title = t.substring(i + 3).trim();
+    return {'running': true, 'playing': true, 'artist': artist, 'title': title};
+  } catch (_) {
+    return {'running': false};
+  }
+}
+
+final _covers = <String, String>{};
+
+/// Portada de la canción con la búsqueda pública de Deezer (gratis, sin clave); si falla, iTunes.
+/// Solo se envía «artista canción», una vez por canción (se guarda en memoria). Sin resultado, no hay portada.
+Future<String> _cover(String artist, String title) async {
+  final key = '$artist|$title';
+  final hit = _covers[key];
+  if (hit != null) return hit;
+  // «Canción (feat. X)» o «Canción - Remastered» buscan peor: se quita lo que va entre paréntesis o tras « - ».
+  final clean = title.replaceAll(RegExp(r'\s*[(\[].*?[)\]]'), '').split(' - ').first.trim();
+  Future<String> get(Uri u, String Function(Map j) pick) async {
+    final c = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final r = await (await c.getUrl(u)).close().timeout(const Duration(seconds: 8));
+      if (r.statusCode != 200) return '';
+      return pick(jsonDecode(await r.transform(utf8.decoder).join().timeout(const Duration(seconds: 8))) as Map);
+    } catch (_) {
+      return '';
+    } finally {
+      c.close();
+    }
+  }
+
+  var url = await get(Uri.https('api.deezer.com', '/search', {'q': '$artist $clean', 'limit': '1'}), (j) {
+    final d = j['data'] as List? ?? const [];
+    return d.isEmpty ? '' : '${((d.first as Map)['album'] as Map?)?['cover_medium'] ?? ''}';
+  });
+  if (url.isEmpty) {
+    url = await get(Uri.https('itunes.apple.com', '/search', {'term': '$artist $clean', 'entity': 'song', 'limit': '1'}), (j) {
+      final d = j['results'] as List? ?? const [];
+      return d.isEmpty ? '' : '${(d.first as Map)['artworkUrl100'] ?? ''}'.replaceAll('100x100bb', '200x200bb');
+    });
+  }
+  if (_covers.length > 200) _covers.clear();
+  _covers[key] = url;
+  return url;
 }

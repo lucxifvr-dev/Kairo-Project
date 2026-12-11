@@ -2,10 +2,21 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart' show ValueNotifier;
+import '../app_paths.dart';
+import '../net/device_kind.dart';
+import '../net/safe_http.dart';
 import '../net/spotify.dart';
 import '../net/stores.dart';
 
 part 'actions_extra.dart';
+part 'actions_posix.dart';
+part 'actions_clean.dart';
+part 'actions_music.dart';
+part 'actions_more.dart';
+part 'actions_docs.dart';
+part 'actions_tasks.dart';
+part 'actions_sys.dart';
+part 'actions_groups.dart';
 
 /// Resultado de una acción. `label` es lo que ve el usuario; `data` va a la IA.
 class ActionResult {
@@ -59,6 +70,7 @@ class Actions {
   static final _all = <String, _Act>{
     for (final a in [
       _Act('get_time', 'Devuelve la fecha y hora actuales del PC.', _getTime),
+      _Act('get_device_type', 'Dice si el equipo es un portátil o un PC de sobremesa (y su modelo). Úsalo para adaptar consejos de batería, brillo, tapa o energía.', _deviceType),
       _Act('get_battery', 'Devuelve el nivel de batería del PC, si tiene.', _getBattery),
       _Act('get_disk_usage', 'Devuelve el espacio total y libre de los discos del PC.', _getDisk),
       _Act('get_volume', 'Devuelve el volumen maestro actual del PC (0-100).', _getVolume),
@@ -166,6 +178,13 @@ class Actions {
                 _ => 'Acción de energía no válida',
               }),
       ..._extraActs,
+      ..._cleanActs,
+      ..._musicActs,
+      ..._moreActs,
+      ..._docActs,
+      ..._taskActs,
+      ..._sysActs,
+      ..._groupActs,
       ..._spotifyActs,
     ])
       a.name: a
@@ -173,7 +192,44 @@ class Actions {
 
   /// Interruptor general del control de pantalla (apagado por defecto). Se guarda en %APPDATA%\Kairo\screen.json.
   static final screenEnabled = ValueNotifier<bool>(false);
-  static File get _screenFile => File('${Platform.environment['APPDATA'] ?? Directory.systemTemp.path}\\Kairo\\screen.json');
+
+  /// Modo presentación: a mano (manual) o detectado (auto, pantalla completa o presentación de Windows).
+  static final presentManual = ValueNotifier<bool>(false);
+  static final presentAuto = ValueNotifier<bool>(false);
+  static bool get presenting => presentManual.value || presentAuto.value;
+
+  /// Crear tareas programadas (lo pone el anfitrión).
+  static Future<void> Function(String text, String time, String repeat)? addSchedule;
+
+  /// Crear reglas «si pasa X, haz Y» (lo pone el anfitrión).
+  static Future<Map<String, dynamic>> Function(Map<String, dynamic>)? addRule;
+
+  /// Modo concentración: hasta cuándo y qué webs/programas se apartan (palabras del título de la ventana).
+  static DateTime? focusUntil;
+  static List<String> focusBlock = const [];
+  static const focusDefault = ['youtube', 'instagram', 'tiktok', 'facebook', 'reddit', 'twitch', 'netflix', 'twitter', 'disney+', 'prime video'];
+
+  /// Lo que suena ahora (lo pone el anfitrión). Lo usan get_now_playing, get_lyrics y play_similar.
+  static Future<Map<String, Object?>> Function()? nowPlaying;
+
+  static final _lyr = <String, String?>{};
+
+  /// Letra con LRCLIB (gratis, sin clave). Se guarda en memoria por canción.
+  static Future<String?> lyrics(String artist, String title) async {
+    final k = '$artist|$title';
+    if (_lyr.containsKey(k)) return _lyr[k];
+    final t = _cleanTitle(title);
+    var j = await _getJsonX(Uri.https('lrclib.net', '/api/get', {'artist_name': artist, 'track_name': t}));
+    if (j is! Map || '${j['plainLyrics'] ?? ''}'.isEmpty) {
+      final l = await _getJsonX(Uri.https('lrclib.net', '/api/search', {'q': '$artist $t'}));
+      j = l is List && l.isNotEmpty ? l.first : null;
+    }
+    final out = j is Map && '${j['plainLyrics'] ?? ''}'.trim().isNotEmpty ? '${j['plainLyrics']}'.trim() : null;
+    if (_lyr.length > 100) _lyr.clear();
+    _lyr[k] = out;
+    return out;
+  }
+  static File get _screenFile => File('$kairoDataDir${_sep}screen.json');
 
   static Future<void> loadScreen() async {
     try {
@@ -192,6 +248,7 @@ class Actions {
 
   static List<Map<String, dynamic>> get declarations => [
         for (final a in _all.values)
+          if (_available(a.name))
           {
             'name': a.name,
             'description': a.desc,
@@ -199,11 +256,18 @@ class Actions {
           }
       ];
 
+  /// Solo las herramientas que pide [text] (vacío en una charla normal; ver actions_groups.dart).
+  static List<Map<String, dynamic>> declarationsFor(String text, {String prev = '', Iterable<(String, Map<String, dynamic>)> calls = const [], bool force = false}) =>
+      _pickTools(text, prev, calls, force);
+
+  /// Memoria de la IA (la pone el anfitrión).
+  static Future<void> Function(String)? remember, forgetFact;
+
   /// Ruta validada dentro de Documentos/Descargas/Escritorio (o null). Para transferencias de archivos.
   static String? resolvePath(Object? v) => _resolve(v);
 
   /// null = no está en el catálogo (bloqueada).
-  static Risk? riskOf(String n) => _all[n]?.risk;
+  static Risk? riskOf(String n) => _available(n) ? _all[n]?.risk : null;
 
   static String describe(String n, Map<String, dynamic> a) {
     final d = _all[n]?.describe?.call(a) ?? '$n ${jsonEncode(a)}';
@@ -213,8 +277,14 @@ class Actions {
   static Future<ActionResult> run(String name, Map<String, dynamic> args) async {
     final a = _all[name];
     if (a == null) return ActionResult(false, 'Acción no permitida');
+    if (!_available(name)) return ActionResult(false, 'Esta acción solo existe en Windows');
+    final run = Platform.isWindows ? a.run : (_posixActs[name] ?? a.run);
     try {
-      return await a.run(args).timeout(const Duration(seconds: 25));
+      // Antes de cambiar algo que se pueda deshacer, se apunta cómo volver atrás.
+      final undo = await _prepareUndo(name, args);
+      final r = await run(args).timeout(Duration(seconds: _timeouts[name] ?? 25));
+      if (r.ok && undo != null) _pushUndo(name, args, r, undo);
+      return r;
     } on TimeoutException {
       return ActionResult(false, 'Tiempo agotado: $name');
     } catch (e) {
@@ -224,7 +294,26 @@ class Actions {
   }
 }
 
+/// Tiempo máximo por acción (las lentas de verdad tienen más; el resto, 25 s).
+const _timeouts = {
+  'clean_pc': 150, 'check_updates': 150, 'update_program': 600, 'uninstall_program': 600, 'speed_test': 75,
+  'find_duplicates': 150, 'find_large_files': 90, 'search_files': 60, 'read_document': 150, 'compare_documents': 200,
+  'screen_ocr': 60, 'gpu_status': 40, 'bluetooth': 40, 'generate_image': 120, 'organize_downloads': 90, 'zip_files': 180, 'unzip_file': 180, 'list_programs': 40,
+};
+
+/// Código C# compilado una sola vez: cada «Add-Type -TypeDefinition @'…'@» se guarda como DLL en la carpeta de
+/// Kairo (por huella del código) y después solo se carga. Compilar cuesta varios segundos; cargar, casi nada.
+String _cachedAddType(String script) => script.replaceAllMapped(RegExp(r"Add-Type -TypeDefinition @'\n([\s\S]*?)\n'@"), (m) {
+      final code = m[1]!;
+      final dll = "$kairoDataDir${_sep}cs${_sep}k_${_quickHash(code.codeUnits)}.dll".replaceAll("'", "''");
+      return "\$__d='$dll'; if (-not (Test-Path -LiteralPath \$__d)) { \$__t=\"\$__d.\$PID.dll\"; "
+          "New-Item -ItemType Directory -Force -Path (Split-Path \$__d) | Out-Null; "
+          "Add-Type -TypeDefinition @'\n$code\n'@ -OutputAssembly \$__t -OutputType Library; "
+          "try { Move-Item -LiteralPath \$__t -Destination \$__d -ErrorAction Stop } catch { \$__d=\$__t } }; Add-Type -Path \$__d";
+    });
+
 Future<String> _ps(String script) async {
+  if (Platform.isWindows) script = _cachedAddType(script);
   final bytes = <int>[];
   script = '[Console]::OutputEncoding = [Text.Encoding]::UTF8\n$script';
   for (final u in script.codeUnits) {
@@ -246,15 +335,16 @@ String _short(Object? v) {
 String _q(String s) => "'${s.replaceAll("'", "''")}'"; // literal PowerShell
 
 // ───────────── Rutas permitidas ─────────────
-final _home = Platform.environment['USERPROFILE'] ?? '';
-final _roots = ['$_home\\Documents', '$_home\\Downloads', '$_home\\Desktop'];
+final _home = Platform.environment[Platform.isWindows ? 'USERPROFILE' : 'HOME'] ?? '';
+final _roots = [_userDir('DOCUMENTS'), _userDir('DOWNLOAD'), _userDir('DESKTOP')];
 const _aliases = {'documents': 'Documents', 'downloads': 'Downloads', 'desktop': 'Desktop'};
 const _textExt = {'txt', 'md', 'csv', 'json', 'log', 'xml', 'html', 'htm', 'ini', 'cfg', 'yaml', 'yml', 'py', 'dart', 'js', 'ts', 'css', 'sql'};
 
 /// Ruta absoluta validada dentro de Documentos, Descargas o Escritorio; null si no es válida.
 String? _resolve(Object? v) {
   if (v == null) return null;
-  var p = '$v'.trim().replaceAll('/', '\\');
+  if (!Platform.isWindows) return _resolvePosix(v);
+  var p ='$v'.trim().replaceAll('/', '\\');
   if (p.isEmpty || p.length > 400 || p.contains('..') || RegExp(r'[<>"|?*\x00-\x1F]').hasMatch(p)) return null;
   final m = RegExp(r'^(documents|downloads|desktop)(\\.*)?$', caseSensitive: false).firstMatch(p);
   if (m != null) p = '$_home\\${_aliases[m.group(1)!.toLowerCase()]}${m.group(2) ?? ''}';
@@ -280,10 +370,10 @@ String? _resolve(Object? v) {
   return p;
 }
 
-bool _isRoot(String p) => _roots.any((r) => r.toLowerCase() == p.toLowerCase());
+bool _isRoot(String p) => _roots.any((r) => Platform.isWindows ? r.toLowerCase() == p.toLowerCase() : r == p);
 
 bool _isText(String p) {
-  final n = p.split('\\').last;
+  final n = _baseName(p);
   final i = n.lastIndexOf('.');
   return i > 0 && _textExt.contains(n.substring(i + 1).toLowerCase());
 }
@@ -295,6 +385,12 @@ Future<ActionResult> _getTime(Map<String, dynamic> a) async {
   final n = DateTime.now();
   final t = '${n.year}-${_two(n.month)}-${_two(n.day)} ${_two(n.hour)}:${_two(n.minute)}:${_two(n.second)}';
   return ActionResult(true, 'Hora consultada: $t', {'time': t, 'zone': n.timeZoneName});
+}
+
+Future<ActionResult> _deviceType(Map<String, dynamic> a) async {
+  await Hardware.detect();
+  if (Hardware.kind == DeviceKind.unknown) return ActionResult(true, 'No se pudo saber si es portátil o sobremesa', Hardware.toJson());
+  return ActionResult(true, 'Este equipo es un ${Hardware.label}${Hardware.detail.isEmpty ? '' : ' (${Hardware.detail})'}', Hardware.toJson());
 }
 
 Future<ActionResult> _getBattery(Map<String, dynamic> a) async {
@@ -427,7 +523,7 @@ Future<ActionResult> _listDir(Map<String, dynamic> a) async {
       break;
     }
     items.add({
-      'name': e.path.split('\\').last,
+      'name': _baseName(e.path),
       'type': e is Directory ? 'dir' : 'file',
       if (e is File) 'kb': ((await e.length()) / 1024).ceil(),
     });
@@ -450,7 +546,7 @@ Future<ActionResult> _search(Map<String, dynamic> a) async {
   for (final b in bases) {
     if (!await Directory(b).exists()) continue;
     await for (final e in Directory(b).list(recursive: true, followLinks: false).handleError((Object _) {})) {
-      if (e.path.split('\\').last.toLowerCase().contains(q)) found.add(e.path);
+      if (_baseName(e.path).toLowerCase().contains(q)) found.add(e.path);
       if (found.length >= 30) break;
     }
     if (found.length >= 30) break;
@@ -495,10 +591,9 @@ Future<ActionResult> _modify(Map<String, dynamic> a) async {
   if (c is! String || c.length > 100000) return ActionResult(false, 'Contenido no válido (texto, máx. 100000 caracteres)');
   final f = File(p);
   if (!await f.exists()) return ActionResult(false, 'Archivo no encontrado');
-  final base = Platform.environment['APPDATA'] ?? Directory.systemTemp.path;
-  final dir = Directory('$base\\Kairo\\backups');
+  final dir = Directory('$kairoDataDir${_sep}backups');
   await dir.create(recursive: true);
-  final bak = '${dir.path}\\${DateTime.now().millisecondsSinceEpoch}_${p.split('\\').last}';
+  final bak = '${dir.path}$_sep${DateTime.now().millisecondsSinceEpoch}_${_baseName(p)}';
   await f.copy(bak);
   await f.writeAsString(c);
   final ok = await f.length() == utf8.encode(c).length;
@@ -522,7 +617,7 @@ Future<ActionResult> _move(Map<String, dynamic> a) async {
   final isDir = await Directory(f).exists();
   if (!isDir && !await File(f).exists()) return ActionResult(false, 'Origen no encontrado');
   if (await File(t).exists() || await Directory(t).exists()) return ActionResult(false, 'El destino ya existe; no se sobrescribe');
-  if (!await Directory(t.substring(0, t.lastIndexOf('\\'))).exists()) return ActionResult(false, 'La carpeta de destino no existe');
+  if (!await Directory(_parentOf(t)).exists()) return ActionResult(false, 'La carpeta de destino no existe');
   if (isDir) {
     await Directory(f).rename(t);
   } else {
@@ -1014,6 +1109,7 @@ double _capSc = 1;
 int _capX = 0, _capY = 0, _capW = 0, _capH = 0;
 
 Future<ActionResult> _screenCapture(Map<String, dynamic> a) async {
+  if (HostSettings.instance.values.value['screenShot'] == false) return ActionResult(false, 'Las capturas están apagadas en Ajustes, Control de pantalla');
   if (!Actions.screenEnabled.value) {
     return ActionResult(false, 'Control de pantalla desactivado en el PC (se activa con el botón de la barra del anfitrión)');
   }

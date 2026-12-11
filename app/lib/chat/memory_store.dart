@@ -1,3 +1,4 @@
+import '../app_paths.dart';
 import 'dart:convert';
 import 'dart:io';
 import '../net/pairing.dart' show b64url, randomBytes;
@@ -11,7 +12,7 @@ class MemoryStore {
 
   Future<void> load() async {
     if (_ready) return;
-    final base = Platform.environment['APPDATA'] ?? Directory.systemTemp.path;
+    final base = appDataBase;
     final d = Directory('$base${Platform.pathSeparator}Kairo');
     await d.create(recursive: true);
     _f = File('${d.path}${Platform.pathSeparator}memory.json');
@@ -51,7 +52,16 @@ class MemoryStore {
     if (_facts.length != n) await _save();
   }
 
-  String block() => _facts.isEmpty
-      ? ''
-      : '\n\nDatos que el usuario pidió recordar:\n${_facts.map((x) => '- ${x['text']}').join('\n')}';
+  /// Datos para la IA: los más recientes hasta unos 1500 caracteres (van en cada mensaje).
+  String block() {
+    if (_facts.isEmpty) return '';
+    final l = <String>[];
+    var n = 0;
+    for (final x in _facts.reversed) {
+      final t = '- ${x['text']}';
+      if ((n += t.length) > 1500) break;
+      l.insert(0, t);
+    }
+    return '\n\nDatos que el usuario pidió recordar:\n${l.join('\n')}';
+  }
 }
